@@ -1,0 +1,17 @@
+{
+  "origin": "port",
+  "authors": [
+    "Pi-in-Go Contributors"
+  ],
+  "license": "MIT",
+  "licenseFile": "LICENSE",
+  "upstreams": [
+    {
+      "name": "apmantza/pi-lens",
+      "repo": "https://github.com/apmantza/pi-lens",
+      "commit": "2d0c9d55cf15ae25f084d5432eacfe6e14178248",
+      "license": "MIT",
+      "notes": "Pure-Go port of pi-lens: .pi-lens.json & ~/.pi-lens/config.json read-only drop-in, read-before-edit guard, post-write pipeline (secrets scan, language linters, pure-Go complexity/fan-out checks), impact cascade, inline blocker lifecycle, tools, and /lens-* slash commands."
+    }
+  ]
+}

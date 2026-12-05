@@ -1,0 +1,34 @@
+{
+  "name": "@pi-in-go/pig-lens",
+  "version": "0.1.0",
+  "description": "Fast, zero-Node, pure-Go PiG v0.9.0 port of pi-lens: read-before-edit guard, real-time post-write diagnostics, secrets scan, structural rules, impact cascade, and TDI reports",
+  "keywords": [
+    "pig-package",
+    "pi-lens",
+    "linter",
+    "diagnostics",
+    "read-guard",
+    "cascade",
+    "extension",
+    "piglet"
+  ],
+  "license": "MIT",
+  "author": "Pi-in-Go Contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Pi-in-Go/pig-lens.git",
+    "directory": "components/pig-lens"
+  },
+  "files": [
+    "extensions",
+    "README.md",
+    "LICENSE",
+    "CREDITS.md",
+    "provenance.json"
+  ],
+  "pi": {
+    "extensions": [
+      "extensions/pig-lens"
+    ]
+  }
+}

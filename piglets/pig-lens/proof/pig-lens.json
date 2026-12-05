@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "name": "pig-lens-parity",
+  "agent": "pig-lens",
+  "binary": "pig-lens",
+  "protocol": "openai",
+  "portMapFile": "portmap.json",
+  "model": {
+    "provider": "porter",
+    "id": "porter-1",
+    "name": "Porter 1",
+    "reasoning": true,
+    "contextWindow": 128000,
+    "maxTokens": 4096
+  },
+  "dropIn": [
+    {
+      "id": "lens-config-readonly-dropin",
+      "description": "Reads ~/.pi-lens/config.json read-only and never mutates it.",
+      "upstreamFiles": {
+        ".pi-lens/config.json": "{\n  \"ignore\": [\"generated/**\"],\n  \"rules\": { \"high-complexity\": { \"threshold\": 12 } },\n  \"readGuard\": { \"enabled\": true, \"mode\": \"block\" }\n}\n"
+      },
+      "prompt": "Reply with OK.",
+      "turns": [
+        { "text": "OK" }
+      ],
+      "expect": {
+        "finalTextContains": ["OK"]
+      }
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "lens-tools-and-read-guard-e2e",
+      "description": "Exercises effective_config, symbol_search, read_symbol, lens_diagnostics, and project_report inside the compiled pig-lens binary.",
+      "files": {
+        ".pi-lens.json": "{\n  \"rules\": { \"high-complexity\": { \"threshold\": 10 } }\n}\n",
+        "calc.go": "package calc\n\nfunc Multiply(a, b int) int {\n\treturn a * b\n}\n"
+      },
+      "prompt": "Inspect config, search Multiply, read it, run diagnostics, and generate a project report.",
+      "turns": [
+        {
+          "toolCalls": [
+            {
+              "name": "effective_config",
+              "arguments": {}
+            },
+            {
+              "name": "symbol_search",
+              "arguments": {
+                "query": "Multiply",
+                "language": "go"
+              }
+            },
+            {
+              "name": "read_symbol",
+              "arguments": {
+                "symbol": "Multiply",
+                "path": "calc.go"
+              }
+            },
+            {
+              "name": "lens_diagnostics",
+              "arguments": {
+                "path": "calc.go"
+              }
+            },
+            {
+              "name": "project_report",
+              "arguments": {}
+            }
+          ]
+        },
+        { "text": "DONE_LENS" }
+      ],
+      "expect": {
+        "finalTextContains": ["DONE_LENS"]
+      }
+    }
+  ]
+}

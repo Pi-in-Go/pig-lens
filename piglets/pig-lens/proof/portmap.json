@@ -1,0 +1,128 @@
+{
+  "schemaVersion": 1,
+  "agent": "pig-lens",
+  "inventoryFile": "inventory.json",
+  "entries": [
+    {
+      "id": "config:pi-lens-json-dropin",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-lens/extensions/pig-lens/config.go", "symbol": "LoadConfig" }],
+      "unitTests": [{ "file": "components/pig-lens/extensions/pig-lens/extension_test.go", "symbol": "TestConfigLoaderDropInAndNearestWinsMerge" }],
+      "proofCases": ["dropin/lens-config-readonly-dropin"]
+    },
+    {
+      "id": "guard:read-before-edit",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-lens/extensions/pig-lens/read_guard.go", "symbol": "CheckEdit" }],
+      "unitTests": [{ "file": "components/pig-lens/extensions/pig-lens/extension_test.go", "symbol": "TestReadGuardLifecycleAndExemptions" }],
+      "proofCases": ["e2e/lens-tools-and-read-guard-e2e"]
+    },
+    {
+      "id": "pipeline:post-write-secrets-linters",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-lens/extensions/pig-lens/pipeline.go", "symbol": "RunPostWritePipeline" }],
+      "unitTests": [{ "file": "components/pig-lens/extensions/pig-lens/extension_test.go", "symbol": "TestSecretsScanAndBlockerLifecycle" }]
+    },
+    {
+      "id": "pipeline:impact-cascade",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-lens/extensions/pig-lens/cascade.go", "symbol": "RunImpactCascade" }],
+      "unitTests": [{ "file": "components/pig-lens/extensions/pig-lens/extension_test.go", "symbol": "TestImpactCascadeDetectsNeighborBreakage" }]
+    },
+    {
+      "id": "pipeline:inline-blockers",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-lens/extensions/pig-lens/blockers.go", "symbol": "FormatBlockingBanner" }],
+      "unitTests": [{ "file": "components/pig-lens/extensions/pig-lens/extension_test.go", "symbol": "TestSecretsScanAndBlockerLifecycle" }]
+    },
+    {
+      "id": "tool:lens_diagnostics",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-lens/extensions/pig-lens/tools.go", "symbol": "registerTools" }],
+      "unitTests": [{ "file": "components/pig-lens/extensions/pig-lens/extension_test.go", "symbol": "TestExtensionRegistrationToolsAndCommands" }],
+      "proofCases": ["e2e/lens-tools-and-read-guard-e2e"]
+    },
+    {
+      "id": "tool:symbol_search",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-lens/extensions/pig-lens/tools.go", "symbol": "SearchSymbols" }],
+      "unitTests": [{ "file": "components/pig-lens/extensions/pig-lens/extension_test.go", "symbol": "TestSymbolSearchComplexityAndProjectReport" }],
+      "proofCases": ["e2e/lens-tools-and-read-guard-e2e"]
+    },
+    {
+      "id": "tool:effective_config",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-lens/extensions/pig-lens/tools.go", "symbol": "registerTools" }],
+      "unitTests": [{ "file": "components/pig-lens/extensions/pig-lens/extension_test.go", "symbol": "TestConfigLoaderDropInAndNearestWinsMerge" }],
+      "proofCases": ["e2e/lens-tools-and-read-guard-e2e"]
+    },
+    {
+      "id": "tool:project_report",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-lens/extensions/pig-lens/tools.go", "symbol": "ComputeProjectReport" }],
+      "unitTests": [{ "file": "components/pig-lens/extensions/pig-lens/extension_test.go", "symbol": "TestSymbolSearchComplexityAndProjectReport" }],
+      "proofCases": ["e2e/lens-tools-and-read-guard-e2e"]
+    },
+    {
+      "id": "tool:read_symbol",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-lens/extensions/pig-lens/tools.go", "symbol": "registerTools" }],
+      "unitTests": [{ "file": "components/pig-lens/extensions/pig-lens/extension_test.go", "symbol": "TestExtensionRegistrationToolsAndCommands" }],
+      "proofCases": ["e2e/lens-tools-and-read-guard-e2e"]
+    },
+    {
+      "id": "tool:lens_diagnostic_mark",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-lens/extensions/pig-lens/blockers.go", "symbol": "MarkDisposition" }],
+      "unitTests": [{ "file": "components/pig-lens/extensions/pig-lens/extension_test.go", "symbol": "TestExtensionRegistrationToolsAndCommands" }]
+    },
+    {
+      "id": "command:lens-toggle",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-lens/extensions/pig-lens/extension.go", "symbol": "registerCommands" }],
+      "unitTests": [{ "file": "components/pig-lens/extensions/pig-lens/extension_test.go", "symbol": "TestExtensionRegistrationToolsAndCommands" }]
+    },
+    {
+      "id": "command:lens-context-toggle",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-lens/extensions/pig-lens/extension.go", "symbol": "registerCommands" }],
+      "unitTests": [{ "file": "components/pig-lens/extensions/pig-lens/extension_test.go", "symbol": "TestExtensionRegistrationToolsAndCommands" }]
+    },
+    {
+      "id": "command:lens-widget-toggle",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-lens/extensions/pig-lens/extension.go", "symbol": "registerCommands" }],
+      "unitTests": [{ "file": "components/pig-lens/extensions/pig-lens/extension_test.go", "symbol": "TestExtensionRegistrationToolsAndCommands" }]
+    },
+    {
+      "id": "command:lens-tdi",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-lens/extensions/pig-lens/extension.go", "symbol": "registerCommands" }],
+      "unitTests": [{ "file": "components/pig-lens/extensions/pig-lens/extension_test.go", "symbol": "TestSymbolSearchComplexityAndProjectReport" }]
+    },
+    {
+      "id": "command:lens-health",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-lens/extensions/pig-lens/extension.go", "symbol": "registerCommands" }],
+      "unitTests": [{ "file": "components/pig-lens/extensions/pig-lens/extension_test.go", "symbol": "TestExtensionRegistrationToolsAndCommands" }]
+    },
+    {
+      "id": "command:lens-perf",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-lens/extensions/pig-lens/extension.go", "symbol": "registerCommands" }],
+      "unitTests": [{ "file": "components/pig-lens/extensions/pig-lens/extension_test.go", "symbol": "TestExtensionRegistrationToolsAndCommands" }]
+    },
+    {
+      "id": "command:lens-tools",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-lens/extensions/pig-lens/extension.go", "symbol": "registerCommands" }],
+      "unitTests": [{ "file": "components/pig-lens/extensions/pig-lens/extension_test.go", "symbol": "TestExtensionRegistrationToolsAndCommands" }]
+    },
+    {
+      "id": "command:lens-allow-edit",
+      "status": "PORTED",
+      "code": [{ "file": "components/pig-lens/extensions/pig-lens/read_guard.go", "symbol": "AllowEditOnce" }],
+      "unitTests": [{ "file": "components/pig-lens/extensions/pig-lens/extension_test.go", "symbol": "TestReadGuardLifecycleAndExemptions" }]
+    }
+  ]
+}

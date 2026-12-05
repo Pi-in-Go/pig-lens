@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "upstream": {
+    "name": "apmantza/pi-lens",
+    "version": "4.5.3",
+    "repoUrl": "https://github.com/apmantza/pi-lens",
+    "commit": "2d0c9d55cf15ae25f084d5432eacfe6e14178248"
+  },
+  "items": [
+    { "id": "config:pi-lens-json-dropin", "category": "config", "name": ".pi-lens.json & ~/.pi-lens/config.json read-only drop-in", "upstreamRef": "clients/config-locations.ts" },
+    { "id": "guard:read-before-edit", "category": "permission", "name": "read-before-edit guard & /lens-allow-edit", "upstreamRef": "clients/read-guard.ts" },
+    { "id": "pipeline:post-write-secrets-linters", "category": "tool", "name": "post-write pipeline (secrets, linters, pure-Go complexity/fan-out)", "upstreamRef": "clients/pipeline.ts" },
+    { "id": "pipeline:impact-cascade", "category": "tool", "name": "impact cascade reverse-dependent neighbor check", "upstreamRef": "clients/dispatch/integration.ts" },
+    { "id": "pipeline:inline-blockers", "category": "tool", "name": "🔴 STOP blocker lifecycle, write ordering & turn-end replay", "upstreamRef": "clients/runtime-tool-result.ts" },
+    { "id": "tool:lens_diagnostics", "category": "tool", "name": "lens_diagnostics", "upstreamRef": "index.ts" },
+    { "id": "tool:symbol_search", "category": "tool", "name": "symbol_search", "upstreamRef": "tools/symbol-search.ts" },
+    { "id": "tool:effective_config", "category": "tool", "name": "effective_config", "upstreamRef": "tools/effective-config.ts" },
+    { "id": "tool:project_report", "category": "tool", "name": "project_report", "upstreamRef": "tools/project-report.ts" },
+    { "id": "tool:read_symbol", "category": "tool", "name": "read_symbol", "upstreamRef": "index.ts" },
+    { "id": "tool:lens_diagnostic_mark", "category": "tool", "name": "lens_diagnostic_mark", "upstreamRef": "clients/inline-blocker-dispositions.ts" },
+    { "id": "command:lens-toggle", "category": "command", "name": "/lens-toggle", "upstreamRef": "index.ts" },
+    { "id": "command:lens-context-toggle", "category": "command", "name": "/lens-context-toggle", "upstreamRef": "index.ts" },
+    { "id": "command:lens-widget-toggle", "category": "command", "name": "/lens-widget-toggle", "upstreamRef": "index.ts" },
+    { "id": "command:lens-tdi", "category": "command", "name": "/lens-tdi", "upstreamRef": "index.ts" },
+    { "id": "command:lens-health", "category": "command", "name": "/lens-health", "upstreamRef": "index.ts" },
+    { "id": "command:lens-perf", "category": "command", "name": "/lens-perf", "upstreamRef": "index.ts" },
+    { "id": "command:lens-tools", "category": "command", "name": "/lens-tools", "upstreamRef": "index.ts" },
+    { "id": "command:lens-allow-edit", "category": "command", "name": "/lens-allow-edit", "upstreamRef": "index.ts" }
+  ]
+}
