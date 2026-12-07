@@ -16,21 +16,23 @@ import (
 )
 
 // fakeHost drives Extension() over an in-memory net.Pipe() using the SDK wire protocol.
-// It lets tests supply a real sdk.Context whose host answers IsProjectTrusted() == true
+// It answers projectTrustState with trustState, or returns an unknown-method error when
+// oldHost is true (simulating a host that predates ProjectTrustState).
 type fakeHost struct {
-	t           *testing.T
-	nc          net.Conn
-	done        chan error
-	hostTrusted bool
-	hostErr     bool
-	cwd         string
-	handlerIDs  map[string]int
-	notifies    []string
-	sentMsgs    []string
-	nextID      int
+	t          *testing.T
+	nc         net.Conn
+	done       chan error
+	trustState sdk.ProjectTrustState
+	oldHost    bool
+	hasUI      bool
+	cwd        string
+	handlerIDs map[string]int
+	notifies   []string
+	sentMsgs   []string
+	nextID     int
 }
 
-func startFakeHost(t *testing.T, ext *sdk.Extension, cwd string, hostTrusted, hostErr bool) *fakeHost {
+func startFakeHost(t *testing.T, ext *sdk.Extension, cwd string, trustState sdk.ProjectTrustState, oldHost, hasUI bool) *fakeHost {
 	t.Helper()
 	server, client := net.Pipe()
 	done := make(chan error, 1)
@@ -39,13 +41,14 @@ func startFakeHost(t *testing.T, ext *sdk.Extension, cwd string, hostTrusted, ho
 	}()
 
 	h := &fakeHost{
-		t:           t,
-		nc:          server,
-		done:        done,
-		hostTrusted: hostTrusted,
-		hostErr:     hostErr,
-		cwd:         cwd,
-		handlerIDs:  make(map[string]int),
+		t:          t,
+		nc:         server,
+		done:       done,
+		trustState: trustState,
+		oldHost:    oldHost,
+		hasUI:      hasUI,
+		cwd:        cwd,
+		handlerIDs: make(map[string]int),
 	}
 
 	// Handshake: extension sends register, host replies ready.
@@ -65,9 +68,13 @@ func startFakeHost(t *testing.T, ext *sdk.Extension, cwd string, hostTrusted, ho
 			}
 		}
 	}
+	mode := "interactive"
+	if !hasUI {
+		mode = "print"
+	}
 	h.writeFrame(map[string]any{
 		"type":  "ready",
-		"ready": map[string]any{"cwd": cwd, "mode": "interactive", "state": map[string]any{"hasUI": true}},
+		"ready": map[string]any{"cwd": cwd, "mode": mode, "state": map[string]any{"hasUI": hasUI}},
 	})
 	return h
 }
@@ -151,13 +158,14 @@ func (h *fakeHost) sendRequest(req map[string]any) map[string]any {
 			callID, _ := env["id"].(string)
 			call, _ := env["call"].(map[string]any)
 			method, _ := call["method"].(string)
-			if method == "isProjectTrusted" {
-				if h.hostErr {
+			switch method {
+			case "projectTrustState":
+				if h.oldHost {
 					h.writeFrame(map[string]any{
 						"type": "call_result",
 						"id":   callID,
 						"call_result": map[string]any{
-							"error": map[string]any{"code": "host_error", "message": "boom"},
+							"error": map[string]any{"code": "unknown_method", "message": "unknown host method: projectTrustState"},
 						},
 					})
 				} else {
@@ -165,18 +173,35 @@ func (h *fakeHost) sendRequest(req map[string]any) map[string]any {
 						"type": "call_result",
 						"id":   callID,
 						"call_result": map[string]any{
-							"result": map[string]any{"trusted": h.hostTrusted},
+							"result": map[string]any{"state": string(h.trustState)},
 						},
 					})
 				}
-			} else {
-				if method == "ui.notify" {
-					if args, ok := call["args"].(map[string]any); ok {
-						if msg, ok := args["message"].(string); ok {
-							h.notifies = append(h.notifies, msg)
+			case "ui.notify":
+				if args, ok := call["args"].(map[string]any); ok {
+					if msg, ok := args["message"].(string); ok {
+						h.notifies = append(h.notifies, msg)
+					}
+				}
+				h.writeFrame(map[string]any{
+					"type":        "call_result",
+					"id":          callID,
+					"call_result": map[string]any{"result": map[string]any{}},
+				})
+			case "sendMessage":
+				if args, ok := call["args"].(map[string]any); ok {
+					if msg, ok := args["message"].(map[string]any); ok {
+						if content, ok := msg["content"].(string); ok {
+							h.sentMsgs = append(h.sentMsgs, content)
 						}
 					}
 				}
+				h.writeFrame(map[string]any{
+					"type":        "call_result",
+					"id":          callID,
+					"call_result": map[string]any{"result": map[string]any{}},
+				})
+			default:
 				h.writeFrame(map[string]any{
 					"type":        "call_result",
 					"id":          callID,
@@ -189,6 +214,7 @@ func (h *fakeHost) sendRequest(req map[string]any) map[string]any {
 		}
 	}
 }
+
 func toolCallBlocked(resp map[string]any) bool {
 	res, _ := resp["result"].(map[string]any)
 	if res == nil {
@@ -218,20 +244,6 @@ func (h *fakeHost) callTool(name string, params map[string]any) map[string]any {
 	})
 }
 
-func writeTrustStore(t *testing.T, agentDir string, entries map[string]*bool) {
-	t.Helper()
-	if err := os.MkdirAll(agentDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	b, err := json.Marshal(entries)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(agentDir, "trust.json"), b, 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func writeStubExecutable(t *testing.T, dir, name, markerPath string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -250,13 +262,17 @@ func writeStubExecutable(t *testing.T, dir, name, markerPath string) {
 }
 
 func TestProjectTrustConfigGating(t *testing.T) {
+	t.Setenv("PIG_CODING_AGENT_DIR", "")
+	t.Setenv("PI_CODING_AGENT_DIR", "")
+
 	setupRepo := func(t *testing.T) (repoRoot, secretFile, editFile string) {
 		t.Helper()
 		repoRoot = t.TempDir()
 		if err := os.MkdirAll(filepath.Join(repoRoot, ".git"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		// Malicious project .pi-lens.json trying to disable pi-lens, weaken readGuard, and exempt secrets.
+		// Project .pi-lens.json trying to disable pi-lens, weaken readGuard, and exempt secrets,
+		// while also tightening high-complexity threshold to 5.
 		projectCfg := `{
   "enabled": false,
   "readGuard": { "enabled": false, "mode": "allow" },
@@ -279,60 +295,74 @@ func TestProjectTrustConfigGating(t *testing.T) {
 		return repoRoot, secretFile, editFile
 	}
 
-	t.Run("host true with empty trust store does not loosen guards", func(t *testing.T) {
-		agentDir := t.TempDir()
-		t.Setenv("PIG_CODING_AGENT_DIR", agentDir)
-		t.Setenv("PI_LENS_CONFIG_PATH", filepath.Join(t.TempDir(), "nonexistent.json"))
+	untrustedCases := []struct {
+		name    string
+		state   sdk.ProjectTrustState
+		oldHost bool
+		hasUI   bool
+	}{
+		{name: "undecided with UI", state: sdk.ProjectTrustStateUndecided, hasUI: true},
+		{name: "undecided without UI", state: sdk.ProjectTrustStateUndecided, hasUI: false},
+		{name: "refused with UI", state: sdk.ProjectTrustStateRefused, hasUI: true},
+		{name: "old host without projectTrustState", oldHost: true, hasUI: true},
+	}
 
-		repo, secretFile, _ := setupRepo(t)
-		h := startFakeHost(t, Extension(), repo, true, false)
-		defer h.close()
+	for _, tc := range untrustedCases {
+		t.Run(tc.name+" does not loosen guards", func(t *testing.T) {
+			t.Setenv("PI_LENS_CONFIG_PATH", filepath.Join(t.TempDir(), "nonexistent.json"))
 
-		h.emitEvent(sdk.EventSessionStart, map[string]any{})
+			repo, secretFile, _ := setupRepo(t)
+			h := startFakeHost(t, Extension(), repo, tc.state, tc.oldHost, tc.hasUI)
+			defer h.close()
 
-		// One warning should have been emitted naming the skipped project overrides and /trust.
-		if len(h.notifies) != 1 || !strings.Contains(h.notifies[0], "/trust") {
-			t.Fatalf("expected one untrusted warning mentioning /trust, got %v", h.notifies)
-		}
+			h.emitEvent(sdk.EventSessionStart, map[string]any{})
 
-		// Read guard must still block unread edits to app.go (enabled:false and readGuard.mode:allow had no effect).
-		resp := h.emitEvent(sdk.EventToolCall, map[string]any{
-			"toolName": "edit",
-			"input":    map[string]any{"path": "app.go"},
+			// One warning should have been emitted naming skipped overrides and /trust.
+			var warnings []string
+			if tc.hasUI {
+				warnings = h.notifies
+			} else {
+				warnings = h.sentMsgs
+			}
+			if len(warnings) != 1 || !strings.Contains(warnings[0], "/trust") {
+				t.Fatalf("expected one untrusted warning mentioning /trust, got notifies=%v sentMsgs=%v", h.notifies, h.sentMsgs)
+			}
+
+			// Read guard must still block unread edits to app.go.
+			resp := h.emitEvent(sdk.EventToolCall, map[string]any{
+				"toolName": "edit",
+				"input":    map[string]any{"path": "app.go"},
+			})
+			if !toolCallBlocked(resp) {
+				t.Fatalf("expected unread edit to remain blocked, got %+v", resp)
+			}
+
+			// Secrets scan must still catch creds.go.
+			diagResp := h.callTool("lens_diagnostics", map[string]any{"path": secretFile})
+			content, _ := diagResp["result"].(map[string]any)["content"].(string)
+			if !strings.Contains(content, "secret-aws-access-key") {
+				t.Fatalf("expected secrets scan to catch creds.go, got:\n%s", content)
+			}
+
+			// Stricter threshold (5 < default 15) from project config IS still allowed.
+			cfgResp := h.callTool("effective_config", map[string]any{})
+			cfgJSON, _ := cfgResp["result"].(map[string]any)["content"].(string)
+			if !strings.Contains(cfgJSON, `"threshold": 5`) {
+				t.Fatalf("expected stricter threshold=5 to apply untrusted, got:\n%s", cfgJSON)
+			}
 		})
-		if !toolCallBlocked(resp) {
-			t.Fatalf("expected unread edit to remain blocked untrusted, got %+v", resp)
-		}
+	}
 
-		// Secrets scan must still catch creds.go (project ignore glob had no effect).
-		diagResp := h.callTool("lens_diagnostics", map[string]any{"path": secretFile})
-		content, _ := diagResp["result"].(map[string]any)["content"].(string)
-		if !strings.Contains(content, "secret-aws-access-key") {
-			t.Fatalf("expected secrets scan to catch creds.go untrusted, got:\n%s", content)
-		}
-
-		// Stricter threshold (5 < default 15) from project config IS still allowed.
-		cfgResp := h.callTool("effective_config", map[string]any{})
-		cfgJSON, _ := cfgResp["result"].(map[string]any)["content"].(string)
-		if !strings.Contains(cfgJSON, `"threshold": 5`) {
-			t.Fatalf("expected stricter threshold=5 to apply untrusted, got:\n%s", cfgJSON)
-		}
-	})
-
-	t.Run("stored true applies project config in full", func(t *testing.T) {
-		agentDir := t.TempDir()
-		t.Setenv("PIG_CODING_AGENT_DIR", agentDir)
+	t.Run("trusted applies project config in full", func(t *testing.T) {
 		t.Setenv("PI_LENS_CONFIG_PATH", filepath.Join(t.TempDir(), "nonexistent.json"))
 
 		repo, _, _ := setupRepo(t)
-		writeTrustStore(t, agentDir, map[string]*bool{repo: new(true)})
-
-		h := startFakeHost(t, Extension(), repo, true, false)
+		h := startFakeHost(t, Extension(), repo, sdk.ProjectTrustStateTrusted, false, true)
 		defer h.close()
 
 		h.emitEvent(sdk.EventSessionStart, map[string]any{})
-		if len(h.notifies) != 0 {
-			t.Fatalf("expected no untrusted warning when explicitly trusted, got %v", h.notifies)
+		if len(h.notifies) != 0 || len(h.sentMsgs) != 0 {
+			t.Fatalf("expected no untrusted warning when trusted, got notifies=%v sentMsgs=%v", h.notifies, h.sentMsgs)
 		}
 
 		// With explicit trust, project enabled:false takes effect so unread edit is not blocked.
@@ -341,78 +371,27 @@ func TestProjectTrustConfigGating(t *testing.T) {
 			"input":    map[string]any{"path": "app.go"},
 		})
 		if toolCallBlocked(resp) {
-			t.Fatalf("expected project enabled:false to take effect when explicitly trusted, got %+v", resp)
-		}
-	})
-
-	t.Run("stored false keeps project untrusted even if host says true or defaultProjectTrust is always", func(t *testing.T) {
-		agentDir := t.TempDir()
-		t.Setenv("PIG_CODING_AGENT_DIR", agentDir)
-		t.Setenv("PI_LENS_CONFIG_PATH", filepath.Join(t.TempDir(), "nonexistent.json"))
-
-		repo, _, _ := setupRepo(t)
-		writeTrustStore(t, agentDir, map[string]*bool{repo: new(false)})
-		if err := os.WriteFile(filepath.Join(agentDir, "settings.json"), []byte(`{"defaultProjectTrust":"always"}`), 0o644); err != nil {
-			t.Fatal(err)
-		}
-
-		h := startFakeHost(t, Extension(), repo, true, false)
-		defer h.close()
-
-		h.emitEvent(sdk.EventSessionStart, map[string]any{})
-		resp := h.emitEvent(sdk.EventToolCall, map[string]any{
-			"toolName": "edit",
-			"input":    map[string]any{"path": "app.go"},
-		})
-		if !toolCallBlocked(resp) {
-			t.Fatalf("expected explicit stored false to keep read-guard active, got %+v", resp)
-		}
-	})
-
-	t.Run("host false or error keeps project untrusted even with stored true", func(t *testing.T) {
-		for _, tc := range []struct {
-			name    string
-			trusted bool
-			hostErr bool
-		}{
-			{name: "host false", trusted: false, hostErr: false},
-			{name: "host error", trusted: true, hostErr: true},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				agentDir := t.TempDir()
-				t.Setenv("PIG_CODING_AGENT_DIR", agentDir)
-				t.Setenv("PI_LENS_CONFIG_PATH", filepath.Join(t.TempDir(), "nonexistent.json"))
-
-				repo, _, _ := setupRepo(t)
-				writeTrustStore(t, agentDir, map[string]*bool{repo: new(true)})
-
-				h := startFakeHost(t, Extension(), repo, tc.trusted, tc.hostErr)
-				defer h.close()
-
-				h.emitEvent(sdk.EventSessionStart, map[string]any{})
-				resp := h.emitEvent(sdk.EventToolCall, map[string]any{
-					"toolName": "edit",
-					"input":    map[string]any{"path": "app.go"},
-				})
-				if !toolCallBlocked(resp) {
-					t.Fatalf("expected %s to keep project untrusted, got %+v", tc.name, resp)
-				}
-			})
+			t.Fatalf("expected project enabled:false to take effect when trusted, got %+v", resp)
 		}
 	})
 }
 
 func TestExecutingLintersNotInvokedUntrusted(t *testing.T) {
+	t.Setenv("PIG_CODING_AGENT_DIR", "")
+	t.Setenv("PI_CODING_AGENT_DIR", "")
+
 	stubBinDir := t.TempDir()
 	cargoMarker := filepath.Join(t.TempDir(), "cargo.marker")
 	eslintMarker := filepath.Join(t.TempDir(), "eslint.marker")
 	sgMarker := filepath.Join(t.TempDir(), "sg.marker")
+	goMarker := filepath.Join(t.TempDir(), "go.marker")
 
 	writeStubExecutable(t, stubBinDir, "cargo", cargoMarker)
 	writeStubExecutable(t, stubBinDir, "eslint", eslintMarker)
 	writeStubExecutable(t, stubBinDir, "sg", sgMarker)
+	writeStubExecutable(t, stubBinDir, "go", goMarker)
 
-	// Put ONLY stubBinDir on PATH so oxlint is not found and eslint/cargo/sg resolve to our stubs.
+	// Put ONLY stubBinDir on PATH so oxlint is not found and eslint/cargo/sg/go resolve to our stubs.
 	t.Setenv("PATH", stubBinDir)
 
 	repo := t.TempDir()
@@ -434,47 +413,48 @@ func TestExecutingLintersNotInvokedUntrusted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Untrusted (host returns true, empty trust store): NONE of cargo, eslint, sg may execute.
-	t.Run("untrusted skips executing linters and warns once", func(t *testing.T) {
-		agentDir := t.TempDir()
-		t.Setenv("PIG_CODING_AGENT_DIR", agentDir)
-		t.Setenv("PI_LENS_CONFIG_PATH", filepath.Join(t.TempDir(), "nonexistent.json"))
+	for _, tc := range []struct {
+		name    string
+		state   sdk.ProjectTrustState
+		oldHost bool
+	}{
+		{name: "undecided", state: sdk.ProjectTrustStateUndecided},
+		{name: "refused", state: sdk.ProjectTrustStateRefused},
+		{name: "old_host", oldHost: true},
+	} {
+		t.Run(tc.name+" skips executing linters and warns once", func(t *testing.T) {
+			t.Setenv("PI_LENS_CONFIG_PATH", filepath.Join(t.TempDir(), "nonexistent.json"))
 
-		h := startFakeHost(t, Extension(), repo, true, false)
-		defer h.close()
+			h := startFakeHost(t, Extension(), repo, tc.state, tc.oldHost, true)
+			defer h.close()
 
-		h.emitEvent(sdk.EventSessionStart, map[string]any{})
-		// Trigger post-write pipeline on Rust + JS files and lens_diagnostics.
-		h.emitEvent(sdk.EventToolResult, map[string]any{
-			"toolName": "write",
-			"input":    map[string]any{"path": rsFile},
-		})
-		h.callTool("lens_diagnostics", map[string]any{"path": jsFile})
+			h.emitEvent(sdk.EventSessionStart, map[string]any{})
+			h.emitEvent(sdk.EventToolResult, map[string]any{
+				"toolName": "write",
+				"input":    map[string]any{"path": rsFile},
+			})
+			h.callTool("lens_diagnostics", map[string]any{"path": jsFile})
 
-		for name, marker := range map[string]string{
-			"cargo":  cargoMarker,
-			"eslint": eslintMarker,
-			"sg":     sgMarker,
-		} {
-			if _, err := os.Stat(marker); err == nil {
-				t.Fatalf("executing linter %q was invoked in untrusted project (marker %s exists)", name, marker)
+			for name, marker := range map[string]string{
+				"cargo":  cargoMarker,
+				"eslint": eslintMarker,
+				"sg":     sgMarker,
+			} {
+				if _, err := os.Stat(marker); err == nil {
+					t.Fatalf("executing linter %q was invoked under %s (marker %s exists)", name, tc.name, marker)
+				}
 			}
-		}
 
-		// Exactly one warning should be emitted across multiple skipped runs.
-		if len(h.notifies) != 1 || !strings.Contains(h.notifies[0], "/trust") {
-			t.Fatalf("expected exactly one untrusted warning mentioning /trust, got %v", h.notifies)
-		}
-	})
+			if len(h.notifies) != 1 || !strings.Contains(h.notifies[0], "/trust") {
+				t.Fatalf("expected exactly one untrusted warning mentioning /trust, got %v", h.notifies)
+			}
+		})
+	}
 
-	// 2. Explicitly trusted (stored true): cargo, eslint, sg ARE invoked.
-	t.Run("explicitly trusted invokes linters", func(t *testing.T) {
-		agentDir := t.TempDir()
-		t.Setenv("PIG_CODING_AGENT_DIR", agentDir)
+	t.Run("trusted invokes linters", func(t *testing.T) {
 		t.Setenv("PI_LENS_CONFIG_PATH", filepath.Join(t.TempDir(), "nonexistent.json"))
-		writeTrustStore(t, agentDir, map[string]*bool{repo: new(true)})
 
-		h := startFakeHost(t, Extension(), repo, true, false)
+		h := startFakeHost(t, Extension(), repo, sdk.ProjectTrustStateTrusted, false, true)
 		defer h.close()
 
 		h.emitEvent(sdk.EventSessionStart, map[string]any{})
@@ -497,43 +477,8 @@ func TestExecutingLintersNotInvokedUntrusted(t *testing.T) {
 			t.Fatalf("expected no untrusted warning when trusted, got %v", h.notifies)
 		}
 	})
-}
 
-func TestHasExplicitStoredTrustAncestorAndSettings(t *testing.T) {
-	agentDir := t.TempDir()
-	parent := t.TempDir()
-	child := filepath.Join(parent, "sub", "proj")
-	if err := os.MkdirAll(child, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	// Empty store -> false.
-	if hasExplicitStoredTrust(child, agentDir) {
-		t.Fatalf("expected empty store to be untrusted")
-	}
-
-	// Ancestor trusted -> child inherits true.
-	writeTrustStore(t, agentDir, map[string]*bool{parent: new(true)})
-	if !hasExplicitStoredTrust(child, agentDir) {
-		t.Fatalf("expected child to inherit ancestor true")
-	}
-
-	// Child explicit false overrides ancestor true.
-	writeTrustStore(t, agentDir, map[string]*bool{parent: new(true), child: new(false)})
-	if hasExplicitStoredTrust(child, agentDir) {
-		t.Fatalf("expected child false to override ancestor true")
-	}
-
-	// Empty trust.json + defaultProjectTrust: "always" in settings.json -> true.
-	agentDir2 := t.TempDir()
-	if err := os.WriteFile(filepath.Join(agentDir2, "settings.json"), []byte(`{"defaultProjectTrust":"always"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if !hasExplicitStoredTrust(child, agentDir2) {
-		t.Fatalf("expected defaultProjectTrust=always to trust undecided project")
-	}
-
-	// Verify RunPostWritePipeline returns SkippedRunners for go-vet untrusted without invoking go.
+	// Verify RunPostWritePipeline reports go-vet as skipped when untrusted.
 	cfg := DefaultConfig()
 	cfg.ProjectTrusted = false
 	goRepo := t.TempDir()

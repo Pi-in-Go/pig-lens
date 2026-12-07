@@ -112,7 +112,7 @@ func (rt *lensRuntime) warnUntrustedSkippedOnce(ctx sdk.Context, items []string)
 	rt.mu.Unlock()
 
 	msg := fmt.Sprintf(
-		"pi-lens: untrusted project — skipped %s. Run /trust and restart to trust this project.",
+		"pi-lens: project is not trusted — skipped %s. Trust the project interactively or via /trust and restart to enable.",
 		strings.Join(items, ", "),
 	)
 	if ctx.HasUI() {
@@ -126,7 +126,7 @@ func (rt *lensRuntime) registerLifecycle(ext *sdk.Extension) {
 	ext.OnEvent(sdk.EventSessionStart, func(ctx sdk.Context, _ map[string]any) (any, error) {
 		cwd := ctx.Cwd()
 		home, _ := os.UserHomeDir()
-		trusted := isExplicitlyTrusted(ctx, cwd)
+		trusted := isProjectExplicitlyTrusted(ctx)
 		cfg := LoadConfig(cwd, home, trusted)
 
 		rt.mu.Lock()

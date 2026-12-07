@@ -17,3 +17,12 @@ extensions:
 
 settings:
   quietStartup: true
+
+contextFiles: trusted-only
+
+projectTrust:
+  paths:
+    - .pi-lens.json
+    - pi-lens.json
+    - sgconfig.yml
+    - .sgconfig.yml
