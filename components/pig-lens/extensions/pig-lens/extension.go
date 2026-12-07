@@ -27,14 +27,15 @@ type perfStats struct {
 type lensRuntime struct {
 	mu sync.RWMutex
 
-	cfg      LensConfig
-	cwd      string
-	guard    *ReadGuard
-	blockers *BlockerStore
-	perf     perfStats
-	enabled  bool
-	ctxInj   bool
-	widgetOn bool
+	cfg           LensConfig
+	cwd           string
+	guard         *ReadGuard
+	blockers      *BlockerStore
+	perf          perfStats
+	enabled       bool
+	ctxInj        bool
+	widgetOn      bool
+	trustWarnSent bool
 }
 
 func newLensRuntime() *lensRuntime {
@@ -98,11 +99,35 @@ func (rt *lensRuntime) recordPerf(d time.Duration, runners []string) {
 	rt.perf.lastRunner = append([]string(nil), runners...)
 }
 
+func (rt *lensRuntime) warnUntrustedSkippedOnce(ctx sdk.Context, items []string) {
+	if len(items) == 0 {
+		return
+	}
+	rt.mu.Lock()
+	if rt.trustWarnSent {
+		rt.mu.Unlock()
+		return
+	}
+	rt.trustWarnSent = true
+	rt.mu.Unlock()
+
+	msg := fmt.Sprintf(
+		"pi-lens: untrusted project — skipped %s. Run /trust and restart to trust this project.",
+		strings.Join(items, ", "),
+	)
+	if ctx.HasUI() {
+		ctx.Notify(msg, "warning")
+		return
+	}
+	_ = ctx.SendMessage(lensOutputType, msg, true, sdk.SendMessageOptions{TriggerTurn: new(false)})
+}
+
 func (rt *lensRuntime) registerLifecycle(ext *sdk.Extension) {
 	ext.OnEvent(sdk.EventSessionStart, func(ctx sdk.Context, _ map[string]any) (any, error) {
 		cwd := ctx.Cwd()
 		home, _ := os.UserHomeDir()
-		cfg := LoadConfig(cwd, home)
+		trusted := isExplicitlyTrusted(ctx, cwd)
+		cfg := LoadConfig(cwd, home, trusted)
 
 		rt.mu.Lock()
 		rt.cfg = cfg
@@ -110,7 +135,14 @@ func (rt *lensRuntime) registerLifecycle(ext *sdk.Extension) {
 		rt.enabled = cfg.Enabled
 		rt.ctxInj = cfg.ContextInjectionEnabled()
 		rt.widgetOn = cfg.WidgetVisible()
+		rt.trustWarnSent = false
 		rt.mu.Unlock()
+
+		if !trusted && len(cfg.SkippedProjectFields) > 0 {
+			rt.warnUntrustedSkippedOnce(ctx, []string{
+				"project config overrides (" + strings.Join(cfg.SkippedProjectFields, ", ") + ")",
+			})
+		}
 
 		rt.publishIssuesStatus(ctx)
 		return nil, nil
@@ -192,7 +224,9 @@ func (rt *lensRuntime) registerLifecycle(ext *sdk.Extension) {
 		token := rt.blockers.NextWriteToken()
 		pipe := RunPostWritePipeline(context.Background(), cfg, cwd, rawPath)
 		rt.recordPerf(pipe.Duration, pipe.Runners)
-
+		if len(pipe.SkippedRunners) > 0 {
+			rt.warnUntrustedSkippedOnce(ctx, pipe.SkippedRunners)
+		}
 		filtered := rt.blockers.FilterDiagnostics(cfg, pipe.Diagnostics)
 		rt.blockers.ApplyCheckResult(pipe.File, token, pipe.FileSHA256, pipe.Runners, filtered)
 

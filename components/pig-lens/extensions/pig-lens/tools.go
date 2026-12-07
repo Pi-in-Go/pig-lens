@@ -378,6 +378,7 @@ func (rt *lensRuntime) registerTools(ext *sdk.Extension) {
 			cfg, cwd := rt.configAndCwd(ctx)
 			target := strings.TrimSpace(stringParam(params, "path"))
 			var allDiags []Diagnostic
+			var skippedRunners []string
 			var checkedFiles int
 
 			if target != "" {
@@ -388,6 +389,7 @@ func (rt *lensRuntime) registerTools(ext *sdk.Extension) {
 				}
 				if !info.IsDir() {
 					res := RunPostWritePipeline(context.Background(), cfg, cwd, abs)
+					skippedRunners = unionStrings(skippedRunners, res.SkippedRunners)
 					filtered := rt.blockers.FilterDiagnostics(cfg, res.Diagnostics)
 					allDiags = append(allDiags, filtered...)
 					checkedFiles = 1
@@ -395,6 +397,7 @@ func (rt *lensRuntime) registerTools(ext *sdk.Extension) {
 					subFiles := listWorkspaceSourceFiles(cfg, abs, 200)
 					for _, sf := range subFiles {
 						res := RunPostWritePipeline(context.Background(), cfg, cwd, filepath.Join(abs, filepath.FromSlash(sf)))
+						skippedRunners = unionStrings(skippedRunners, res.SkippedRunners)
 						allDiags = append(allDiags, rt.blockers.FilterDiagnostics(cfg, res.Diagnostics)...)
 						checkedFiles++
 					}
@@ -403,9 +406,13 @@ func (rt *lensRuntime) registerTools(ext *sdk.Extension) {
 				wsFiles := listWorkspaceSourceFiles(cfg, cwd, 100)
 				for _, sf := range wsFiles {
 					res := RunPostWritePipeline(context.Background(), cfg, cwd, filepath.Join(cwd, filepath.FromSlash(sf)))
+					skippedRunners = unionStrings(skippedRunners, res.SkippedRunners)
 					allDiags = append(allDiags, rt.blockers.FilterDiagnostics(cfg, res.Diagnostics)...)
 					checkedFiles++
 				}
+			}
+			if len(skippedRunners) > 0 {
+				rt.warnUntrustedSkippedOnce(ctx, skippedRunners)
 			}
 
 			var b strings.Builder

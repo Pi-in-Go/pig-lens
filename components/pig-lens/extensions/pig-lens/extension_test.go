@@ -80,7 +80,7 @@ func TestConfigLoaderDropInAndNearestWinsMerge(t *testing.T) {
 	beforeNearHash := sha256OfFile(t, nearLens)
 
 	t.Setenv("PI_LENS_CONFIG_PATH", "")
-	cfg := LoadConfig(subDir, home)
+	cfg := LoadConfig(subDir, home, true)
 
 	// Nearest-wins on scalar thresholds and toggles.
 	if got := cfg.RuleThreshold("high-complexity", 15); got != 9 {
@@ -120,7 +120,7 @@ func TestConfigLoaderDropInAndNearestWinsMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PI_LENS_CONFIG_PATH", overridePath)
-	cfg2 := LoadConfig(repoRoot, home)
+	cfg2 := LoadConfig(repoRoot, home, true)
 	if cfg2.GlobalConfigPath != overridePath {
 		t.Fatalf("expected PI_LENS_CONFIG_PATH %q, got %q", overridePath, cfg2.GlobalConfigPath)
 	}

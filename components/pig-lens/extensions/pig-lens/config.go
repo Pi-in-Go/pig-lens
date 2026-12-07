@@ -65,11 +65,12 @@ type LensConfig struct {
 	Tools            ToolsConfig           `json:"tools"`
 	Widget           WidgetConfig          `json:"widget"`
 	MaxProjectFiles  int                   `json:"maxProjectFiles"`
-
 	// Provenance (read-only discovery metadata)
-	GlobalConfigPath string   `json:"globalConfigPath,omitempty"`
-	ProjectFiles     []string `json:"projectFiles,omitempty"`
-	Warnings         []string `json:"warnings,omitempty"`
+	GlobalConfigPath     string   `json:"globalConfigPath,omitempty"`
+	ProjectFiles         []string `json:"projectFiles,omitempty"`
+	ProjectTrusted       bool     `json:"projectTrusted"`
+	SkippedProjectFields []string `json:"skippedProjectFields,omitempty"`
+	Warnings             []string `json:"warnings,omitempty"`
 }
 
 // rawConfigFile is the JSON shape accepted from both ~/.pi-lens/config.json
@@ -208,10 +209,14 @@ func DiscoverProjectConfigFiles(cwd, home string) []string {
 }
 
 // LoadConfig loads global + project pi-lens configs strictly read-only.
-// Global config is applied first, then project configs outermost -> nearest (nearest wins),
-// while `ignore` lists are unioned across all layers.
-func LoadConfig(cwd, home string) LensConfig {
+// Global config (PI_LENS_CONFIG_PATH -> ~/.pi-lens/config.json ->
+// $PI_CODING_AGENT_DIR/extensions/pi-lens.json -> ~/.pi-lens/lsp.json) is always
+// applied in full. Project configs (.pi-lens.json / pi-lens.json) are applied in
+// full only when projectTrusted is true; otherwise they may only tighten guards
+// (never disable pi-lens, loosen readGuard, or exempt paths from scanning).
+func LoadConfig(cwd, home string, projectTrusted bool) LensConfig {
 	cfg := DefaultConfig()
+	cfg.ProjectTrusted = projectTrusted
 
 	globalPath := ResolveGlobalConfigPath(home)
 	if globalPath != "" && fileExists(globalPath) {
@@ -228,8 +233,11 @@ func LoadConfig(cwd, home string) LensConfig {
 	for _, pf := range projectFiles {
 		if raw, err := readRawConfigFile(pf); err != nil {
 			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("invalid project config %s: %v", pf, err))
-		} else {
+		} else if projectTrusted {
 			mergeRawConfig(&cfg, raw)
+		} else {
+			skipped := mergeRawConfigStricterOnly(&cfg, raw)
+			cfg.SkippedProjectFields = unionStrings(cfg.SkippedProjectFields, skipped)
 		}
 	}
 
@@ -326,6 +334,124 @@ func mergeRawConfig(dst *LensConfig, src rawConfigFile) {
 		}
 		dst.MaxProjectFiles = v
 	}
+}
+
+// readGuardModeRank orders read-guard modes from loosest (0) to strictest (2).
+func readGuardModeRank(mode string) int {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "allow":
+		return 0
+	case "warn":
+		return 1
+	case "block", "":
+		return 2
+	default:
+		return 2
+	}
+}
+
+// mergeRawConfigStricterOnly applies a project config onto dst (already containing
+// defaults + user global config) for an untrusted project. Only settings that make
+// guards strictly equal or stricter are applied; loosening settings are ignored and
+// reported in the returned slice of field names.
+func mergeRawConfigStricterOnly(dst *LensConfig, src rawConfigFile) []string {
+	var skipped []string
+
+	// Enabled: project may enable pi-lens, never disable it.
+	if src.Lens != nil && src.Lens.Enabled != nil {
+		if *src.Lens.Enabled {
+			dst.Enabled = true
+		} else if dst.Enabled {
+			skipped = append(skipped, "lens.enabled=false")
+		}
+	}
+	if src.Enabled != nil {
+		if *src.Enabled {
+			dst.Enabled = true
+		} else if dst.Enabled {
+			skipped = append(skipped, "enabled=false")
+		}
+	}
+
+	// Ignore: adding ignore globs would exempt paths from the secrets scan and pipeline.
+	if len(src.Ignore) > 0 {
+		skipped = append(skipped, "ignore")
+	}
+
+	// Rules: only allow lowering thresholds (stricter). Never disable rules, narrow Select,
+	// or add per-rule IgnorePaths.
+	if len(src.Rules) > 0 {
+		if dst.Rules == nil {
+			dst.Rules = make(map[string]RuleConfig)
+		}
+		for name, rc := range src.Rules {
+			existing := dst.Rules[name]
+			if rc.Threshold > 0 {
+				if existing.Threshold == 0 || rc.Threshold < existing.Threshold {
+					existing.Threshold = rc.Threshold
+				} else if rc.Threshold > existing.Threshold {
+					skipped = append(skipped, fmt.Sprintf("rules.%s.threshold", name))
+				}
+			}
+			if len(rc.Disable) > 0 {
+				skipped = append(skipped, fmt.Sprintf("rules.%s.disable", name))
+			}
+			if len(rc.Select) > 0 {
+				skipped = append(skipped, fmt.Sprintf("rules.%s.select", name))
+			}
+			if len(rc.IgnorePaths) > 0 {
+				skipped = append(skipped, fmt.Sprintf("rules.%s.ignorePaths", name))
+			}
+			dst.Rules[name] = existing
+		}
+	}
+
+	// ReadGuard: may enable or tighten mode/exemptions, never disable or loosen.
+	if src.ReadGuard != nil {
+		if src.ReadGuard.Enabled != nil {
+			if *src.ReadGuard.Enabled {
+				dst.ReadGuard.Enabled = new(true)
+			} else if dst.ReadGuardEnabled() {
+				skipped = append(skipped, "readGuard.enabled=false")
+			}
+		}
+		if src.ReadGuard.Mode != "" {
+			curRank := readGuardModeRank(dst.ReadGuard.Mode)
+			newRank := readGuardModeRank(src.ReadGuard.Mode)
+			if newRank > curRank {
+				dst.ReadGuard.Mode = src.ReadGuard.Mode
+			} else if newRank < curRank {
+				skipped = append(skipped, "readGuard.mode="+src.ReadGuard.Mode)
+			}
+		}
+		if src.ReadGuard.ContextLines > dst.ReadGuard.ContextLines {
+			dst.ReadGuard.ContextLines = src.ReadGuard.ContextLines
+		}
+		if len(src.ReadGuard.Exemptions) > 0 {
+			// Replacing exemptions could weaken existing exemptions or add "allow" exemptions.
+			skipped = append(skipped, "readGuard.exemptions")
+		}
+	}
+
+	// ContextInjection: may enable, never disable.
+	if src.ContextInjection != nil && src.ContextInjection.Enabled != nil {
+		if *src.ContextInjection.Enabled {
+			dst.ContextInjection.Enabled = new(true)
+		} else if dst.ContextInjectionEnabled() {
+			skipped = append(skipped, "contextInjection.enabled=false")
+		}
+	}
+
+	// Widget visibility: may show, never hide.
+	if src.Widget != nil && src.Widget.Visible != nil {
+		if *src.Widget.Visible {
+			dst.Widget.Visible = new(true)
+		} else if dst.WidgetVisible() {
+			skipped = append(skipped, "widget.visible=false")
+		}
+	}
+
+	return skipped
 }
 
 func unionStrings(base, extra []string) []string {

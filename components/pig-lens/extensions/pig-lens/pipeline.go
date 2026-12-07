@@ -21,16 +21,16 @@ const externalLinterTimeout = 3 * time.Second
 
 // PipelineResult holds the full outcome of a post-write or on-demand file check.
 type PipelineResult struct {
-	File        string        `json:"file"`
-	Language    string        `json:"language"`
-	Diagnostics []Diagnostic  `json:"diagnostics"`
-	Blocking    []Diagnostic  `json:"blocking"`
-	Runners     []string      `json:"runners"`
-	EarlyExit   bool          `json:"earlyExit,omitempty"`
-	Duration    time.Duration `json:"duration"`
-	FileSHA256  string        `json:"fileSha256,omitempty"`
+	File           string        `json:"file"`
+	Language       string        `json:"language"`
+	Diagnostics    []Diagnostic  `json:"diagnostics"`
+	Blocking       []Diagnostic  `json:"blocking"`
+	Runners        []string      `json:"runners"`
+	SkippedRunners []string      `json:"skippedRunners,omitempty"`
+	EarlyExit      bool          `json:"earlyExit,omitempty"`
+	Duration       time.Duration `json:"duration"`
+	FileSHA256     string        `json:"fileSha256,omitempty"`
 }
-
 type secretPattern struct {
 	rule    string
 	message string
@@ -158,10 +158,10 @@ func RunPostWritePipeline(ctx context.Context, cfg LensConfig, cwd, rawPath stri
 	res.Diagnostics = append(res.Diagnostics, structDiags...)
 
 	// Stage 3: Language-aware external linters with strict 3s timeout.
-	extDiags, extRunners := runExternalLinters(ctx, cwd, abs, rel, lang)
+	extDiags, extRunners, skippedRunners := runExternalLinters(ctx, cfg.ProjectTrusted, cwd, abs, rel, lang)
 	res.Runners = append(res.Runners, extRunners...)
+	res.SkippedRunners = append(res.SkippedRunners, skippedRunners...)
 	res.Diagnostics = append(res.Diagnostics, extDiags...)
-
 	// Deduplicate and classify blocking diagnostics.
 	res.Diagnostics = dedupeDiagnostics(res.Diagnostics)
 	for _, d := range res.Diagnostics {
@@ -448,54 +448,99 @@ func checkUnbalancedDelimiters(src string) (int, string) {
 	return 0, ""
 }
 
-// runExternalLinters invokes installed fast external tools with strict 3s timeouts.
-func runExternalLinters(parent context.Context, cwd, abs, rel, lang string) ([]Diagnostic, []string) {
+// External linter execution classification (project-trust boundary):
+//
+//	Tool         | Executes project code? | Basis & untrusted policy
+//	-------------+------------------------+------------------------------------------------------------------
+//	cargo check  | YES (trusted-only)     | Compiles & runs build.rs build scripts and proc-macro crates.
+//	eslint       | YES (trusted-only)     | Loads JS/TS flat/legacy config files and project plugins/parsers.
+//	sg scan      | YES (trusted-only)     | sgconfig.yml customLanguages loads native dynamic libraries (.so/.dylib/.dll).
+//	go vet       | YES (trusted-only)     | Invokes cgo/compiler toolchain; go.mod toolchain directive can
+//	             |                        | download/exec another toolchain (go:generate is not run; env
+//	             |                        | GOFLAGS can also pass -toolexec). Gate on explicit trust.
+//	oxlint       | NO (with flags)        | Rust static analyzer; JS plugins (jsPlugins) execute JS from config.
+//	             |                        | Untrusted: pass --no-config so project .oxlintrc.json / jsPlugins
+//	             |                        | are not loaded (pure built-in Rust rules only).
+//	ruff         | NO (with flags/env)    | Pure Rust static analyzer; reads TOML config (no code execution).
+//	             |                        | Untrusted: pass --isolated --no-cache so project pyproject.toml /
+//	             |                        | ruff.toml are ignored and no project cache dir is written.
+//
+// Tools that execute project code run only when projectTrusted is true (explicit stored trust).
+// When skipped untrusted, their names are returned in skipped so callers can emit one warning.
+func runExternalLinters(parent context.Context, projectTrusted bool, cwd, abs, rel, lang string) ([]Diagnostic, []string, []string) {
 	if parent == nil {
 		parent = context.Background()
 	}
 	var diags []Diagnostic
 	var runners []string
+	var skipped []string
 
 	switch lang {
 	case "go":
 		if _, err := exec.LookPath("go"); err == nil {
 			dir := filepath.Dir(abs)
 			if hasGoModUpward(dir) {
-				runners = append(runners, "go-vet")
-				out, exitCode := runBoundedCmd(parent, dir, "go", "vet", ".")
-				if exitCode != 0 && strings.TrimSpace(out) != "" {
-					diags = append(diags, parseColonDiagnostics(out, rel, "go-vet", "go-vet", true)...)
+				if !projectTrusted {
+					skipped = append(skipped, "go-vet")
+				} else {
+					runners = append(runners, "go-vet")
+					out, exitCode := runBoundedCmd(parent, dir, nil, "go", "vet", ".")
+					if exitCode != 0 && strings.TrimSpace(out) != "" {
+						diags = append(diags, parseColonDiagnostics(out, rel, "go-vet", "go-vet", true)...)
+					}
 				}
 			}
 		}
 	case "typescript", "javascript":
 		if _, err := exec.LookPath("oxlint"); err == nil {
 			runners = append(runners, "oxlint")
-			out, exitCode := runBoundedCmd(parent, cwd, "oxlint", "--format", "unix", abs)
+			var out string
+			var exitCode int
+			if projectTrusted {
+				out, exitCode = runBoundedCmd(parent, cwd, nil, "oxlint", "--format", "unix", abs)
+			} else {
+				// --no-config prevents loading project .oxlintrc.json (including jsPlugins).
+				out, exitCode = runBoundedCmd(parent, cwd, nil, "oxlint", "--no-config", "--format", "unix", abs)
+			}
 			if exitCode != 0 && strings.TrimSpace(out) != "" {
 				diags = append(diags, parseColonDiagnostics(out, rel, "oxlint", "oxlint", true)...)
 			}
 		} else if _, err := exec.LookPath("eslint"); err == nil {
-			runners = append(runners, "eslint")
-			out, exitCode := runBoundedCmd(parent, cwd, "eslint", "--format", "unix", abs)
-			if exitCode != 0 && strings.TrimSpace(out) != "" {
-				diags = append(diags, parseColonDiagnostics(out, rel, "eslint", "eslint", true)...)
+			if !projectTrusted {
+				skipped = append(skipped, "eslint")
+			} else {
+				runners = append(runners, "eslint")
+				out, exitCode := runBoundedCmd(parent, cwd, nil, "eslint", "--format", "unix", abs)
+				if exitCode != 0 && strings.TrimSpace(out) != "" {
+					diags = append(diags, parseColonDiagnostics(out, rel, "eslint", "eslint", true)...)
+				}
 			}
 		}
 	case "python":
 		if _, err := exec.LookPath("ruff"); err == nil {
 			runners = append(runners, "ruff")
-			out, exitCode := runBoundedCmd(parent, cwd, "ruff", "check", "--output-format", "concise", abs)
+			var out string
+			var exitCode int
+			if projectTrusted {
+				out, exitCode = runBoundedCmd(parent, cwd, nil, "ruff", "check", "--output-format", "concise", abs)
+			} else {
+				// --isolated ignores project ruff.toml/pyproject.toml; --no-cache avoids writing into the untrusted tree.
+				out, exitCode = runBoundedCmd(parent, cwd, []string{"RUFF_NO_CACHE=1"}, "ruff", "check", "--isolated", "--no-cache", "--output-format", "concise", abs)
+			}
 			if exitCode != 0 && strings.TrimSpace(out) != "" {
 				diags = append(diags, parseColonDiagnostics(out, rel, "ruff", "ruff", true)...)
 			}
 		}
 	case "rust":
 		if _, err := exec.LookPath("cargo"); err == nil && hasFileUpward(filepath.Dir(abs), "Cargo.toml") {
-			runners = append(runners, "cargo-check")
-			out, exitCode := runBoundedCmd(parent, filepath.Dir(abs), "cargo", "check", "--message-format=short")
-			if exitCode != 0 && strings.TrimSpace(out) != "" {
-				diags = append(diags, parseColonDiagnostics(out, rel, "cargo-check", "cargo-check", true)...)
+			if !projectTrusted {
+				skipped = append(skipped, "cargo-check")
+			} else {
+				runners = append(runners, "cargo-check")
+				out, exitCode := runBoundedCmd(parent, filepath.Dir(abs), nil, "cargo", "check", "--message-format=short")
+				if exitCode != 0 && strings.TrimSpace(out) != "" {
+					diags = append(diags, parseColonDiagnostics(out, rel, "cargo-check", "cargo-check", true)...)
+				}
 			}
 		}
 	}
@@ -503,23 +548,30 @@ func runExternalLinters(parent context.Context, cwd, abs, rel, lang string) ([]D
 	// Optional ast-grep (`sg`) scan if installed and project has sgconfig.yml.
 	if _, err := exec.LookPath("sg"); err == nil && cwd != "" {
 		if fileExists(filepath.Join(cwd, "sgconfig.yml")) || fileExists(filepath.Join(cwd, ".sgconfig.yml")) {
-			runners = append(runners, "ast-grep")
-			out, exitCode := runBoundedCmd(parent, cwd, "sg", "scan", abs)
-			if exitCode != 0 && strings.TrimSpace(out) != "" {
-				diags = append(diags, parseColonDiagnostics(out, rel, "ast-grep", "ast-grep", false)...)
+			if !projectTrusted {
+				skipped = append(skipped, "ast-grep")
+			} else {
+				runners = append(runners, "ast-grep")
+				out, exitCode := runBoundedCmd(parent, cwd, nil, "sg", "scan", abs)
+				if exitCode != 0 && strings.TrimSpace(out) != "" {
+					diags = append(diags, parseColonDiagnostics(out, rel, "ast-grep", "ast-grep", false)...)
+				}
 			}
 		}
 	}
 
-	return diags, runners
+	return diags, runners, skipped
 }
 
-func runBoundedCmd(parent context.Context, dir, bin string, args ...string) (string, int) {
+func runBoundedCmd(parent context.Context, dir string, extraEnv []string, bin string, args ...string) (string, int) {
 	ctx, cancel := context.WithTimeout(parent, externalLinterTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	if dir != "" {
 		cmd.Dir = dir
+	}
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
 	}
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
