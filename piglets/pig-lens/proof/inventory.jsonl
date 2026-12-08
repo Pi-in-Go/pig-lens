@@ -1,0 +1,19 @@
+{"id": "command:lens-allow-edit", "area": "command", "title": "/lens-allow-edit", "tier": "unit-proven"}
+{"id": "command:lens-context-toggle", "area": "command", "title": "/lens-context-toggle", "tier": "unit-proven"}
+{"id": "command:lens-health", "area": "command", "title": "/lens-health", "tier": "unit-proven"}
+{"id": "command:lens-perf", "area": "command", "title": "/lens-perf", "tier": "unit-proven"}
+{"id": "command:lens-tdi", "area": "command", "title": "/lens-tdi", "tier": "unit-proven"}
+{"id": "command:lens-toggle", "area": "command", "title": "/lens-toggle", "tier": "unit-proven"}
+{"id": "command:lens-tools", "area": "command", "title": "/lens-tools", "tier": "unit-proven"}
+{"id": "command:lens-widget-toggle", "area": "command", "title": "/lens-widget-toggle", "tier": "unit-proven"}
+{"id": "config:pi-lens-json-dropin", "area": "config", "title": ".pi-lens.json & ~/.pi-lens/config.json read-only drop-in", "tier": "runtime-proven"}
+{"id": "guard:read-before-edit", "area": "permission", "title": "read-before-edit guard & /lens-allow-edit", "tier": "runtime-proven"}
+{"id": "pipeline:impact-cascade", "area": "tool", "title": "impact cascade reverse-dependent neighbor check", "tier": "unit-proven"}
+{"id": "pipeline:inline-blockers", "area": "tool", "title": "🔴 STOP blocker lifecycle, write ordering & turn-end replay", "tier": "unit-proven"}
+{"id": "pipeline:post-write-secrets-linters", "area": "tool", "title": "post-write pipeline (secrets, linters, pure-Go complexity/fan-out)", "tier": "unit-proven"}
+{"id": "tool:effective_config", "area": "tool", "title": "effective_config", "tier": "runtime-proven"}
+{"id": "tool:lens_diagnostic_mark", "area": "tool", "title": "lens_diagnostic_mark", "tier": "unit-proven"}
+{"id": "tool:lens_diagnostics", "area": "tool", "title": "lens_diagnostics", "tier": "runtime-proven"}
+{"id": "tool:project_report", "area": "tool", "title": "project_report", "tier": "runtime-proven"}
+{"id": "tool:read_symbol", "area": "tool", "title": "read_symbol", "tier": "runtime-proven"}
+{"id": "tool:symbol_search", "area": "tool", "title": "symbol_search", "tier": "runtime-proven"}

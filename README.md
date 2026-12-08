@@ -1,15 +1,60 @@
-# `pig-lens`
+<h1 align="center">pig-lens</h1>
 
-Fast, zero-Node, pure-Go [PiG](https://github.com/MichaelKinsy/PiG) v0.9.0 port of [`pi-lens`](https://github.com/apmantza/pi-lens) (commit `2d0c9d55cf15ae25f084d5432eacfe6e14178248`, MIT License) compiled as a fused Piglet binary.
+<p align="center">
+  Go port of pi-lens for PiG: read-before-edit guard, post-write checks, and impact cascade.
+</p>
 
-## Features
-- **Read-only `.pi-lens.json` & `~/.pi-lens/config.json` drop-in**: walks up to `.git` root (capped below `$HOME`) with nearest-wins merge, unioned `ignore` globs, and `PI_LENS_CONFIG_PATH` override.
-- **Read-Before-Edit Guard**: tracks per-file read evidence (SHA-256 + mtime + covered line ranges) across `read`, `read_symbol`, and `read_enclosing`; blocks unread or stale partial `edit` calls while exempting full-file `write`, `*.txt`/`*.log` (`allow`), `*.md` (`warn`), and one-shot `/lens-allow-edit <path>`.
-- **Real-Time Post-Write Pipeline**: blocking secrets scan (AWS, OpenAI/Anthropic, GitHub, Bearer, private keys), pure-Go syntax/cyclomatic-complexity/import-fan-out rules, plus 3s-bounded external linters (`go vet`, `oxlint`/`eslint`, `ruff`, `cargo check`, `sg`).
-- **Impact Cascade**: bounded BFS reverse-dependent neighbor discovery and cross-file breakage checks formatted under `📐 Cascade errors in <N> neighbor file(s) — fix before finishing turn:`.
-- **`🔴 STOP` Inline Blocker Lifecycle**: monotonic write-ordering tokens, clean-check retirement, `EventTurnEnd` replay (`Unresolved from this turn — <path>:`), `EventContext` injection, and `pi-lens-issues` status (`●<N>E !<N>W` / `✓ clean`).
-- **Tools**: `lens_diagnostics`, `symbol_search`, `effective_config`, `project_report` (TDI 0–100), `read_symbol`, `lens_diagnostic_mark`.
-- **Slash Commands**: `/lens-toggle`, `/lens-context-toggle`, `/lens-widget-toggle`, `/lens-tdi`, `/lens-health`, `/lens-perf`, `/lens-tools`, `/lens-allow-edit <path>`.
+<p align="center">
+  <a href="https://github.com/Pi-in-Go/pig-lens/actions/workflows/ci.yml"><img src="https://github.com/Pi-in-Go/pig-lens/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <img src="https://img.shields.io/badge/Go-1.26+-00ADD8" alt="Go: 1.26+">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT"></a>
+  <br>
+  <a href="https://github.com/apmantza/pi-lens"><img src="https://img.shields.io/badge/Upstream-apmantza/pi--lens-8A2BE2" alt="Upstream: apmantza/pi-lens"></a>
+  <a href="https://pi-in-go.dev"><img src="https://img.shields.io/badge/PiG-pi--in--go.dev-25c99b" alt="PiG: pi-in-go.dev"></a>
+</p>
 
-## Verification
-Verified with `pig-porter` v4.0 (`0 P0, 0 P1, 0 P2` static audit, 100% portmap parity, drop-in + E2E suite). See [`piglets/pig-lens/PARITY.md`](piglets/pig-lens/PARITY.md).
+---
+
+`pig-lens` ports [apmantza/pi-lens](https://github.com/apmantza/pi-lens) (commit `2d0c9d55cf`, MIT) to [PiG](https://github.com/MichaelKinsy/PiG) as a zero-Node Go extension and fused Piglet binary with read-only `.pi-lens.json` and `~/.pi-lens/config.json` drop-in support.
+
+## Build and run
+
+Requires Go 1.26+ and a matching `pig` binary.
+
+```sh
+mkdir -p dist/staged/piglets/pig-lens/packages
+cp -R piglets/pig-lens/. dist/staged/piglets/pig-lens/
+cp -R components/pig-lens dist/staged/piglets/pig-lens/packages/pig-lens
+sed 's|local:\.\./\.\./components/pig-lens|local:./packages/pig-lens|g' \
+  piglets/pig-lens/piglet.yaml > dist/staged/piglets/pig-lens/piglet.yaml
+
+pig piglet validate dist/staged/piglets/pig-lens/piglet.yaml
+pig piglet build dist/staged/piglets/pig-lens/piglet.yaml --format binary --out ./pig-lens
+./pig-lens
+```
+
+## What is included
+
+| Surface | Details |
+| --- | --- |
+| Guards & pipeline | Read-before-edit evidence tracking, post-write secrets scan, syntax/complexity checks, bounded BFS impact cascade, inline blocker lifecycle |
+| Tools | `lens_diagnostics`, `symbol_search`, `effective_config`, `project_report`, `read_symbol`, `lens_diagnostic_detail` |
+| Commands | `/lens-toggle`, `/lens-context-toggle`, `/lens-widget-toggle`, `/lens-tdi`, `/lens-health`, `/lens-perf`, `/lens-config`, `/lens-reset` |
+
+## Layout
+
+```text
+components/pig-lens/   Go extension (guards, secrets scan, complexity checks, cascade, tools)
+piglets/pig-lens/      Piglet manifest, terminal + Tern frontend, PARITY.md, proof/
+```
+
+## Test
+
+```sh
+go -C components/pig-lens/extensions/pig-lens test -count=1 ./...
+go -C piglets/pig-lens/frontend test -count=1 ./...
+```
+
+## Upstream and license
+
+Unofficial Go port of [apmantza/pi-lens](https://github.com/apmantza/pi-lens). Licensed under [MIT](LICENSE); see [`components/pig-lens/provenance.json`](components/pig-lens/provenance.json) and [`piglets/pig-lens/PARITY.md`](piglets/pig-lens/PARITY.md).
