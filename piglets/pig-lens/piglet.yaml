@@ -15,6 +15,10 @@ extensions:
   - name: pig-lens
     origins: [package:pig-lens]
 
+slots:
+  frontend:
+    member: ./frontend
+
 settings:
   quietStartup: true
 

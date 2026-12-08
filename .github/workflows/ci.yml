@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  PIG_COMMIT: 'e2e230abb08c3a0139e657749d0f404daa112b0a' # PiG feat/piglet-lock
+  PIG_COMMIT: 'e7186534c817a2fde1c085338335a1b5064af8c0' # PiG feat/piglet-lock
 
 jobs:
   check:
@@ -57,21 +57,24 @@ jobs:
           use (
           	$GITHUB_WORKSPACE/.pig-src/extensions/sdk
           	$GITHUB_WORKSPACE/components/pig-lens/extensions/pig-lens
+          	$GITHUB_WORKSPACE/piglets/pig-lens/frontend
           )
           EOF
           export GOWORK="$GOWORK_FILE"
 
           for mod in \
-            components/pig-lens/extensions/pig-lens; do
+            components/pig-lens/extensions/pig-lens \
+            piglets/pig-lens/frontend; do
             echo "=== go vet $mod ==="
             (cd "$mod" && go vet ./...)
             echo "=== go test -race $mod ==="
             (cd "$mod" && go test -race -count=1 ./...)
           done
 
-          echo "=== GOOS=windows go vet extensions ==="
+          echo "=== GOOS=windows go vet frontend and extensions ==="
           for mod in \
-            components/pig-lens/extensions/pig-lens; do
+            components/pig-lens/extensions/pig-lens \
+            piglets/pig-lens/frontend; do
             (cd "$mod" && GOOS=windows go vet ./...)
           done
 
