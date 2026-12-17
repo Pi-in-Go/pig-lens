@@ -1,0 +1,10 @@
+{
+  "featured": false,
+  "updatedAt": "2026-12-13",
+  "languages": ["go"],
+  "notes": [
+    "Fast, zero-Node, pure-Go PiG v0.9.5 port of apmantza/pi-lens (MIT). Not affiliated with or endorsed by the upstream author. Pinned against pi-lens v4.6.1 (commit 84cb6ea7bd5357eef5d50a51fd279e86f42846a9); PARITY.md lists all 19 ported surfaces (excluding upstream Node/LSP/MCP server infrastructure).",
+    "Fuses components/pig-lens and piglets/pig-lens/frontend into a standalone binary providing a read-before-edit guard (/lens-allow-edit), post-write secrets scan and language diagnostic pipeline, structural complexity/fan-out checks, reverse-dependent impact cascade, inline STOP blocker lifecycle with lens_diagnostic_mark, and 6 code-intelligence tools (lens_diagnostics, effective_config, project_report, read_symbol, symbol_search, lens_diagnostic_mark).",
+    "Loads ~/.pi-lens/config.json (or PI_LENS_CONFIG_PATH) and project .pi-lens.json files strictly read-only with UTF-8 BOM support, project-trust gating, widget.hideWhenClean status control, and 8 /lens-* slash commands."
+  ]
+}

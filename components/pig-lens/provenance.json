@@ -9,9 +9,9 @@
     {
       "name": "apmantza/pi-lens",
       "repo": "https://github.com/apmantza/pi-lens",
-      "commit": "2d0c9d55cf15ae25f084d5432eacfe6e14178248",
+      "commit": "84cb6ea7bd5357eef5d50a51fd279e86f42846a9",
       "license": "MIT",
-      "notes": "Pure-Go port of pi-lens: .pi-lens.json & ~/.pi-lens/config.json read-only drop-in, read-before-edit guard, post-write pipeline (secrets scan, language linters, pure-Go complexity/fan-out checks), impact cascade, inline blocker lifecycle, tools, and /lens-* slash commands."
+      "notes": "Pure-Go port of pi-lens v4.6.1 (84cb6ea7bd53): .pi-lens.json & ~/.pi-lens/config.json read-only drop-in (with UTF-8 BOM stripping and widget.hideWhenClean), read-before-edit guard, post-write pipeline (secrets scan, language linters, pure-Go complexity/fan-out checks), impact cascade, inline blocker lifecycle, tools, and /lens-* slash commands (excluding Node/LSP/MCP server infrastructure)."
     }
   ]
 }

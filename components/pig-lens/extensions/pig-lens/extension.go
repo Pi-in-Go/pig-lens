@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 const (
@@ -76,16 +76,24 @@ func (rt *lensRuntime) configAndCwd(ctx sdk.Context) (LensConfig, string) {
 	return cfg, cwd
 }
 
+func desiredIssuesStatus(enabled, widgetOn, hideWhenClean bool, errs, warns int, issuesText string) string {
+	if !enabled || !widgetOn {
+		return ""
+	}
+	if hideWhenClean && errs == 0 && warns == 0 {
+		return ""
+	}
+	return issuesText
+}
+
 func (rt *lensRuntime) publishIssuesStatus(ctx sdk.Context) {
 	rt.mu.RLock()
 	enabled := rt.enabled
 	widgetOn := rt.widgetOn
+	hideWhenClean := rt.cfg.WidgetHideWhenClean()
 	rt.mu.RUnlock()
-	if !enabled || !widgetOn {
-		ctx.SetStatus(issuesStatusKey, "")
-		return
-	}
-	ctx.SetStatus(issuesStatusKey, rt.blockers.IssuesStatusText())
+	errs, warns := rt.blockers.Counts()
+	ctx.SetStatus(issuesStatusKey, desiredIssuesStatus(enabled, widgetOn, hideWhenClean, errs, warns, rt.blockers.IssuesStatusText()))
 }
 
 func (rt *lensRuntime) recordPerf(d time.Duration, runners []string) {
@@ -254,7 +262,8 @@ func (rt *lensRuntime) registerLifecycle(ext *sdk.Extension) {
 		rt.publishIssuesStatus(ctx)
 
 		if extra.Len() > 0 {
-			appendToolResultText(data, extra.String())
+			content := appendToolResultText(data, extra.String())
+			return map[string]any{"content": content}, nil
 		}
 		return nil, nil
 	})
@@ -439,23 +448,29 @@ func sendLensOutput(ctx sdk.Context, text string) error {
 	return nil
 }
 
-func appendToolResultText(data map[string]any, suffix string) {
-	if suffix == "" || data == nil {
-		return
+func appendToolResultText(data map[string]any, suffix string) []any {
+	if suffix == "" {
+		return nil
 	}
-	switch cur := data["content"].(type) {
-	case string:
-		data["content"] = cur + suffix
-	case []any:
-		out := append([]any(nil), cur...)
-		out = append(out, map[string]any{
-			"type": "text",
-			"text": suffix,
-		})
+	var out []any
+	if data != nil {
+		switch cur := data["content"].(type) {
+		case string:
+			if cur != "" {
+				out = append(out, map[string]any{"type": "text", "text": cur})
+			}
+		case []any:
+			out = append(out, cur...)
+		}
+	}
+	out = append(out, map[string]any{
+		"type": "text",
+		"text": suffix,
+	})
+	if data != nil {
 		data["content"] = out
-	default:
-		data["content"] = suffix
 	}
+	return out
 }
 
 func extractToolName(data map[string]any) string {
