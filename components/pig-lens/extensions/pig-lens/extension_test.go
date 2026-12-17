@@ -428,3 +428,83 @@ func TestExtensionRegistrationToolsAndCommands(t *testing.T) {
 		t.Fatalf("expected empty queue after drain, got %+v", again)
 	}
 }
+
+func TestLoadConfigStripsUTF8BOM(t *testing.T) {
+	dir := t.TempDir()
+	globalPath := filepath.Join(dir, "global.json")
+	bom := []byte{0xEF, 0xBB, 0xBF}
+	if err := os.WriteFile(globalPath, append(bom, []byte(`{"maxProjectFiles":1234,"readGuard":{"mode":"warn"}}`)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PI_LENS_CONFIG_PATH", globalPath)
+
+	repo := filepath.Join(dir, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".pi-lens.json"), append(bom, []byte(`{"ignore":["generated/**"]}`)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := LoadConfig(repo, dir, true)
+	if len(cfg.Warnings) != 0 {
+		t.Fatalf("expected BOM-prefixed configs to parse without warnings, got %v", cfg.Warnings)
+	}
+	if cfg.MaxProjectFiles != 1234 {
+		t.Fatalf("expected maxProjectFiles=1234 from BOM-prefixed global config, got %d", cfg.MaxProjectFiles)
+	}
+	if cfg.ReadGuard.Mode != "warn" {
+		t.Fatalf("expected readGuard.mode=warn from BOM-prefixed global config, got %q", cfg.ReadGuard.Mode)
+	}
+	foundIgnore := false
+	for _, pat := range cfg.Ignore {
+		if pat == "generated/**" {
+			foundIgnore = true
+			break
+		}
+	}
+	if !foundIgnore {
+		t.Fatalf("expected generated/** from BOM-prefixed project config, got %v", cfg.Ignore)
+	}
+}
+
+func TestWidgetHideWhenCleanConfigAndStatusText(t *testing.T) {
+	dir := t.TempDir()
+	globalPath := filepath.Join(dir, "global.json")
+	if err := os.WriteFile(globalPath, []byte(`{"widget":{"hideWhenClean":true,"position":"aboveEditor"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PI_LENS_CONFIG_PATH", globalPath)
+
+	cfg := LoadConfig(dir, dir, true)
+	if !cfg.WidgetHideWhenClean() {
+		t.Fatalf("expected WidgetHideWhenClean() == true")
+	}
+	if cfg.Widget.Position != "aboveEditor" {
+		t.Fatalf("expected widget.position=aboveEditor, got %q", cfg.Widget.Position)
+	}
+
+	rt := newLensRuntime()
+	rt.cfg = cfg
+	errs, warns := rt.blockers.Counts()
+	if errs != 0 || warns != 0 {
+		t.Fatalf("expected clean blocker store initially, got %d/%d", errs, warns)
+	}
+	if got := desiredIssuesStatus(true, true, rt.cfg.WidgetHideWhenClean(), errs, warns, rt.blockers.IssuesStatusText()); got != "" {
+		t.Fatalf("expected empty status when clean and hideWhenClean=true, got %q", got)
+	}
+	if got := desiredIssuesStatus(true, true, false, errs, warns, rt.blockers.IssuesStatusText()); got == "" {
+		t.Fatalf("expected non-empty status when clean and hideWhenClean=false")
+	}
+	tok := rt.blockers.NextWriteToken()
+	rt.blockers.ApplyCheckResult("a.go", tok, "sha", []string{"secrets"}, []Diagnostic{
+		{File: "a.go", Line: 1, Severity: SeverityError, Rule: "secret-aws-access-key", Source: "secrets", Message: "secret", Blocking: true},
+	})
+	errs, warns = rt.blockers.Counts()
+	if got := desiredIssuesStatus(true, true, rt.cfg.WidgetHideWhenClean(), errs, warns, rt.blockers.IssuesStatusText()); got != "●1E" {
+		t.Fatalf("expected ●1E status with active issue, got %q", got)
+	}
+	if got := desiredIssuesStatus(true, false, rt.cfg.WidgetHideWhenClean(), errs, warns, rt.blockers.IssuesStatusText()); got != "" {
+		t.Fatalf("expected empty status when widgetOn=false, got %q", got)
+	}
+}

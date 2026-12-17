@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "upstream": {
     "name": "apmantza/pi-lens",
-    "version": "4.5.3",
+    "version": "4.6.1",
     "repoUrl": "https://github.com/apmantza/pi-lens",
-    "commit": "2d0c9d55cf15ae25f084d5432eacfe6e14178248"
+    "commit": "84cb6ea7bd5357eef5d50a51fd279e86f42846a9"
   },
   "items": [
     { "id": "config:pi-lens-json-dropin", "category": "config", "name": ".pi-lens.json & ~/.pi-lens/config.json read-only drop-in", "upstreamRef": "clients/config-locations.ts" },

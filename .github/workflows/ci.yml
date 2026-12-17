@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  PIG_COMMIT: 'e7186534c817a2fde1c085338335a1b5064af8c0' # PiG feat/piglet-lock
+  PIG_COMMIT: 'f60fd482c6cf5add50499e6d4850b88c6f783629' # PiG v0.9.5
 
 jobs:
   check:
@@ -31,6 +31,17 @@ jobs:
           repository: MichaelKinsy/PiG
           ref: ${{ env.PIG_COMMIT }}
           path: .pig-src
+          persist-credentials: false
+
+      # The held pig-tern frontend imports the pre-migration SDK (PiG #612).
+      # Use it only for module checks; validate and fuse with the release CLI.
+      - name: Check out the legacy frontend SDK
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: Pi-in-Go/PiG
+          ref: e7186534c817a2fde1c085338335a1b5064af8c0
+          path: .pig-legacy
+          sparse-checkout: extensions/sdk
           persist-credentials: false
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
@@ -55,9 +66,10 @@ jobs:
           cat > "$GOWORK_FILE" <<EOF
           go 1.26.0
           use (
-          	$GITHUB_WORKSPACE/.pig-src/extensions/sdk
-          	$GITHUB_WORKSPACE/components/pig-lens/extensions/pig-lens
-          	$GITHUB_WORKSPACE/piglets/pig-lens/frontend
+            $GITHUB_WORKSPACE/.pig-src/extensions/sdk
+            $GITHUB_WORKSPACE/.pig-legacy/extensions/sdk
+            $GITHUB_WORKSPACE/components/pig-lens/extensions/pig-lens
+            $GITHUB_WORKSPACE/piglets/pig-lens/frontend
           )
           EOF
           export GOWORK="$GOWORK_FILE"

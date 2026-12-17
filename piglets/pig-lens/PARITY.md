@@ -5,9 +5,9 @@
 ## Upstream Pin
 
 - **Name:** `apmantza/pi-lens`
-- **Version:** `4.5.3`
+- **Version:** `4.6.1`
 - **Repo:** https://github.com/apmantza/pi-lens
-- **Commit:** `2d0c9d55cf15ae25f084d5432eacfe6e14178248`
+- **Commit:** `84cb6ea7bd5357eef5d50a51fd279e86f42846a9`
 
 ## Summary
 

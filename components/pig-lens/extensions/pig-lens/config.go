@@ -1,6 +1,7 @@
 package piglens
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -249,6 +250,9 @@ func readRawConfigFile(path string) (rawConfigFile, error) {
 	if err != nil {
 		return rawConfigFile{}, err
 	}
+	// Strip UTF-8 BOM so configs saved by Windows editors parse cleanly
+	// (mirrors upstream apmantza/pi-lens#6064).
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	var raw rawConfigFile
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return rawConfigFile{}, err
@@ -554,6 +558,11 @@ func (c LensConfig) AutofixEnabled() bool {
 // WidgetVisible reports whether the diagnostics widget is visible.
 func (c LensConfig) WidgetVisible() bool {
 	return c.Widget.Visible == nil || *c.Widget.Visible
+}
+
+// WidgetHideWhenClean reports whether the diagnostics widget hides when zero issues exist.
+func (c LensConfig) WidgetHideWhenClean() bool {
+	return c.Widget.HideWhenClean != nil && *c.Widget.HideWhenClean
 }
 
 // matchGlob matches simple gitignore-style patterns including `**` prefix/suffix and basename globs.
