@@ -379,7 +379,17 @@ func (rt *lensRuntime) registerTools(ext *sdk.Extension) {
 			target := strings.TrimSpace(stringParam(params, "path"))
 			var allDiags []Diagnostic
 			var skippedRunners []string
+			var disabledRunners []string
+			var unchecked []RunnerGap
 			var checkedFiles int
+
+			collect := func(res PipelineResult) {
+				skippedRunners = unionStrings(skippedRunners, res.SkippedRunners)
+				disabledRunners = unionStrings(disabledRunners, res.DisabledRunners)
+				unchecked = append(unchecked, res.UncheckedGaps()...)
+				allDiags = append(allDiags, rt.blockers.FilterDiagnostics(cfg, res.Diagnostics)...)
+				checkedFiles++
+			}
 
 			if target != "" {
 				abs := resolvePath(cwd, target)
@@ -388,27 +398,17 @@ func (rt *lensRuntime) registerTools(ext *sdk.Extension) {
 					return sdk.ToolResult{Content: fmt.Sprintf("error: cannot access %s: %v", target, err), IsError: true}, nil
 				}
 				if !info.IsDir() {
-					res := RunPostWritePipeline(context.Background(), cfg, cwd, abs)
-					skippedRunners = unionStrings(skippedRunners, res.SkippedRunners)
-					filtered := rt.blockers.FilterDiagnostics(cfg, res.Diagnostics)
-					allDiags = append(allDiags, filtered...)
-					checkedFiles = 1
+					collect(RunPostWritePipeline(context.Background(), cfg, cwd, abs))
 				} else {
 					subFiles := listWorkspaceSourceFiles(cfg, abs, 200)
 					for _, sf := range subFiles {
-						res := RunPostWritePipeline(context.Background(), cfg, cwd, filepath.Join(abs, filepath.FromSlash(sf)))
-						skippedRunners = unionStrings(skippedRunners, res.SkippedRunners)
-						allDiags = append(allDiags, rt.blockers.FilterDiagnostics(cfg, res.Diagnostics)...)
-						checkedFiles++
+						collect(RunPostWritePipeline(context.Background(), cfg, cwd, filepath.Join(abs, filepath.FromSlash(sf))))
 					}
 				}
 			} else {
 				wsFiles := listWorkspaceSourceFiles(cfg, cwd, 100)
 				for _, sf := range wsFiles {
-					res := RunPostWritePipeline(context.Background(), cfg, cwd, filepath.Join(cwd, filepath.FromSlash(sf)))
-					skippedRunners = unionStrings(skippedRunners, res.SkippedRunners)
-					allDiags = append(allDiags, rt.blockers.FilterDiagnostics(cfg, res.Diagnostics)...)
-					checkedFiles++
+					collect(RunPostWritePipeline(context.Background(), cfg, cwd, filepath.Join(cwd, filepath.FromSlash(sf))))
 				}
 			}
 			if len(skippedRunners) > 0 {
@@ -420,12 +420,20 @@ func (rt *lensRuntime) registerTools(ext *sdk.Extension) {
 			for _, d := range allDiags {
 				fmt.Fprintf(&b, "  - [%s] %s:%d (%s/%s): %s\n", d.Severity, d.File, d.Line, d.Source, d.Rule, d.Message)
 			}
+			if len(unchecked) > 0 {
+				fmt.Fprintf(&b, "Not clean: %d linter coverage gap(s) — %s\n", len(unchecked), formatRunnerGaps(unchecked))
+			}
+			if len(disabledRunners) > 0 {
+				fmt.Fprintf(&b, "Switched off by config: %s\n", strings.Join(disabledRunners, ", "))
+			}
 			return sdk.ToolResult{
 				Content: strings.TrimRight(b.String(), "\n"),
 				Details: map[string]any{
-					"checkedFiles": checkedFiles,
-					"count":        len(allDiags),
-					"diagnostics":  allDiags,
+					"checkedFiles":     checkedFiles,
+					"count":            len(allDiags),
+					"diagnostics":      allDiags,
+					"uncheckedRunners": unchecked,
+					"disabledRunners":  disabledRunners,
 				},
 			}, nil
 		},

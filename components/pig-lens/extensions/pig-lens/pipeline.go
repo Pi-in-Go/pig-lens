@@ -19,18 +19,72 @@ import (
 
 const externalLinterTimeout = 3 * time.Second
 
+// Runner outcome statuses. Skipped, failed and timed-out runners are
+// incomplete coverage and must never be treated as clean.
+const (
+	RunnerOutcomeClean    = "clean"
+	RunnerOutcomeFindings = "findings"
+	RunnerOutcomeSkipped  = "skipped"
+	RunnerOutcomeDisabled = "disabled"
+	RunnerOutcomeFailed   = "failed"
+	RunnerOutcomeTimedOut = "timed-out"
+)
+
+// RunnerOutcome records how one linter/scanner finished for a file.
+type RunnerOutcome struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+}
+
 // PipelineResult holds the full outcome of a post-write or on-demand file check.
 type PipelineResult struct {
-	File           string        `json:"file"`
-	Language       string        `json:"language"`
-	Diagnostics    []Diagnostic  `json:"diagnostics"`
-	Blocking       []Diagnostic  `json:"blocking"`
-	Runners        []string      `json:"runners"`
-	SkippedRunners []string      `json:"skippedRunners,omitempty"`
-	EarlyExit      bool          `json:"earlyExit,omitempty"`
-	Duration       time.Duration `json:"duration"`
-	FileSHA256     string        `json:"fileSha256,omitempty"`
+	File             string          `json:"file"`
+	Language         string          `json:"language"`
+	Diagnostics      []Diagnostic    `json:"diagnostics"`
+	Blocking         []Diagnostic    `json:"blocking"`
+	Runners          []string        `json:"runners"`
+	SkippedRunners   []string        `json:"skippedRunners,omitempty"`
+	DisabledRunners  []string        `json:"disabledRunners,omitempty"`
+	UncheckedRunners []string        `json:"uncheckedRunners,omitempty"`
+	RunnerOutcomes   []RunnerOutcome `json:"runnerOutcomes,omitempty"`
+	EarlyExit        bool            `json:"earlyExit,omitempty"`
+	Generated        bool            `json:"generated,omitempty"`
+	Duration         time.Duration   `json:"duration"`
+	FileSHA256       string          `json:"fileSha256,omitempty"`
 }
+
+// UncheckedGaps returns the skipped/failed/timed-out runner gaps for a check.
+// Disabled-by-config scanners are reported separately and do not block.
+func (p PipelineResult) UncheckedGaps() []RunnerGap {
+	var gaps []RunnerGap
+	seen := make(map[string]bool)
+	for _, o := range p.RunnerOutcomes {
+		switch o.Status {
+		case RunnerOutcomeSkipped, RunnerOutcomeFailed, RunnerOutcomeTimedOut:
+			key := o.Name + "|" + o.Status
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			gaps = append(gaps, RunnerGap{Name: o.Name, Status: o.Status, Reason: o.Reason})
+		}
+	}
+	for _, name := range p.UncheckedRunners {
+		found := false
+		for _, g := range gaps {
+			if g.Name == name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			gaps = append(gaps, RunnerGap{Name: name, Status: RunnerOutcomeSkipped})
+		}
+	}
+	return gaps
+}
+
 type secretPattern struct {
 	rule    string
 	message string
@@ -66,8 +120,73 @@ var secretPatterns = []secretPattern{
 	{
 		rule:    "secret-generic-api-key",
 		message: "hardcoded API key/secret assignment detected",
-		re:      regexp.MustCompile(`(?i)\b(?:api_key|apikey|secret_key|access_token)\s*[:=]\s*["'][A-Za-z0-9_\-]{16,}["']`),
+		re:      regexp.MustCompile(`(?i)\b([A-Za-z_][A-Za-z0-9_.]*)\s*[:=]\s*["']([^"'\n]{8,})["']`),
 	},
+}
+
+var (
+	secretFalseFriendRe   = regexp.MustCompile(`(?i)passwordless|secretar(?:y|i)|tokeni[sz](?:e|ing|ation)`)
+	secretStemRe          = regexp.MustCompile(`(?i)password|passwd|apikey|privatekey|credentials|secret|token`)
+	authWordRe            = regexp.MustCompile(`(?i)(?:auth(?:key|pass|pwd)?|(?:authentication|authorization)(?:key)?)$`)
+	secretDescriptorWords = map[string]struct{}{
+		"type": {}, "name": {}, "field": {}, "url": {}, "uri": {}, "path": {}, "file": {}, "pattern": {},
+	}
+)
+
+// splitIdentifierWords splits snake_case, kebab-case, dotted and camelCase
+// identifiers into lowercase words. `APIKey` -> ["API","Key"], `api_key` ->
+// ["api","key"], `authcode` -> ["authcode"].
+func splitIdentifierWords(name string) []string {
+	var words []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			words = append(words, string(cur))
+			cur = nil
+		}
+	}
+	runes := []rune(name)
+	for i, r := range runes {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')) {
+			flush()
+			continue
+		}
+		if len(cur) > 0 && r >= 'A' && r <= 'Z' {
+			prev := runes[i-1]
+			nextLower := i+1 < len(runes) && runes[i+1] >= 'a' && runes[i+1] <= 'z'
+			if (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9') || (prev >= 'A' && prev <= 'Z' && nextLower) {
+				flush()
+			}
+		}
+		cur = append(cur, r)
+	}
+	flush()
+	return words
+}
+
+// isSecretName reports whether an identifier names a secret rather than a
+// type/name/url/path descriptor or a false friend such as author, tokenizer,
+// passwordless or authcode (upstream pi-lens #6608).
+func isSecretName(name string) bool {
+	words := splitIdentifierWords(name)
+	if len(words) == 0 {
+		return false
+	}
+	last := strings.ToLower(words[len(words)-1])
+	if _, descriptor := secretDescriptorWords[last]; descriptor {
+		return false
+	}
+	joined := strings.ToLower(strings.Join(words, ""))
+	joined = secretFalseFriendRe.ReplaceAllString(joined, "")
+	if secretStemRe.MatchString(joined) {
+		return true
+	}
+	for _, w := range words {
+		if authWordRe.MatchString(strings.ToLower(w)) {
+			return true
+		}
+	}
+	return false
 }
 
 // ScanSecrets scans file content for hardcoded secrets. Any finding is a blocking error.
@@ -79,18 +198,24 @@ func ScanSecrets(relFile string, content []byte) []Diagnostic {
 			continue
 		}
 		for _, sp := range secretPatterns {
-			if sp.re.MatchString(line) {
-				diags = append(diags, Diagnostic{
-					File:     relFile,
-					Line:     idx + 1,
-					Severity: SeverityError,
-					Rule:     sp.rule,
-					Source:   "secrets",
-					Message:  sp.message,
-					Blocking: true,
-				})
-				break
+			if sp.rule == "secret-generic-api-key" {
+				m := sp.re.FindStringSubmatch(line)
+				if m == nil || !isSecretName(m[1]) {
+					continue
+				}
+			} else if !sp.re.MatchString(line) {
+				continue
 			}
+			diags = append(diags, Diagnostic{
+				File:     relFile,
+				Line:     idx + 1,
+				Severity: SeverityError,
+				Rule:     sp.rule,
+				Source:   "secrets",
+				Message:  sp.message,
+				Blocking: true,
+			})
+			break
 		}
 	}
 	return diags
@@ -105,10 +230,16 @@ func DetectLanguage(path string) string {
 		return "typescript"
 	case ".js", ".jsx", ".mjs", ".cjs":
 		return "javascript"
+	case ".vue":
+		return "vue"
 	case ".py", ".pyi":
 		return "python"
 	case ".rs":
 		return "rust"
+	case ".cs":
+		return "csharp"
+	case ".dart":
+		return "dart"
 	default:
 		return "other"
 	}
@@ -142,12 +273,21 @@ func RunPostWritePipeline(ctx context.Context, cfg LensConfig, cwd, rawPath stri
 		res.FileSHA256 = sum
 	}
 
-	// Stage 1: Blocking secrets scan (early exit blocker).
+	// Stage 1: Blocking secrets scan (early exit blocker). Secrets still cover
+	// generated and linguist-generated files.
 	res.Runners = append(res.Runners, "secrets")
 	if secretDiags := ScanSecrets(rel, content); len(secretDiags) > 0 {
 		res.Diagnostics = secretDiags
 		res.Blocking = append([]Diagnostic(nil), secretDiags...)
 		res.EarlyExit = true
+		res.Duration = time.Since(start)
+		return res
+	}
+
+	// Generated files (lockfiles, generated dirs/patterns, or
+	// `.gitattributes linguist-generated`) skip normal analysis.
+	if IsGeneratedFile(cwd, rel) {
+		res.Generated = true
 		res.Duration = time.Since(start)
 		return res
 	}
@@ -158,10 +298,13 @@ func RunPostWritePipeline(ctx context.Context, cfg LensConfig, cwd, rawPath stri
 	res.Diagnostics = append(res.Diagnostics, structDiags...)
 
 	// Stage 3: Language-aware external linters with strict 3s timeout.
-	extDiags, extRunners, skippedRunners := runExternalLinters(ctx, cfg.ProjectTrusted, cwd, abs, rel, lang)
-	res.Runners = append(res.Runners, extRunners...)
-	res.SkippedRunners = append(res.SkippedRunners, skippedRunners...)
-	res.Diagnostics = append(res.Diagnostics, extDiags...)
+	lint := runExternalLinters(ctx, cfg, cwd, abs, rel, lang)
+	res.Runners = append(res.Runners, lint.Runners...)
+	res.SkippedRunners = append(res.SkippedRunners, lint.Skipped...)
+	res.DisabledRunners = append(res.DisabledRunners, lint.Disabled...)
+	res.UncheckedRunners = append(res.UncheckedRunners, lint.Unchecked...)
+	res.RunnerOutcomes = append(res.RunnerOutcomes, lint.Outcomes...)
+	res.Diagnostics = append(res.Diagnostics, lint.Diags...)
 	// Deduplicate and classify blocking diagnostics.
 	res.Diagnostics = dedupeDiagnostics(res.Diagnostics)
 	for _, d := range res.Diagnostics {
@@ -467,13 +610,70 @@ func checkUnbalancedDelimiters(src string) (int, string) {
 //
 // Tools that execute project code run only when projectTrusted is true (explicit stored trust).
 // When skipped untrusted, their names are returned in skipped so callers can emit one warning.
-func runExternalLinters(parent context.Context, projectTrusted bool, cwd, abs, rel, lang string) ([]Diagnostic, []string, []string) {
+type linterRunResult struct {
+	Diags     []Diagnostic
+	Runners   []string
+	Skipped   []string
+	Disabled  []string
+	Unchecked []string
+	Outcomes  []RunnerOutcome
+}
+
+func (r *linterRunResult) skip(name, reason string) {
+	r.Skipped = append(r.Skipped, name)
+	r.Unchecked = append(r.Unchecked, name)
+	r.Outcomes = append(r.Outcomes, RunnerOutcome{Name: name, Status: RunnerOutcomeSkipped, Reason: reason})
+}
+
+func (r *linterRunResult) disable(name, reason string) {
+	r.Disabled = append(r.Disabled, name)
+	r.Outcomes = append(r.Outcomes, RunnerOutcome{Name: name, Status: RunnerOutcomeDisabled, Reason: reason})
+}
+
+func (r *linterRunResult) record(name, output string, exitCode int, timedOut bool, diags []Diagnostic) {
+	outcome := classifyRunnerOutcome(name, output, exitCode, timedOut, diags)
+	r.Outcomes = append(r.Outcomes, outcome)
+	switch outcome.Status {
+	case RunnerOutcomeFailed, RunnerOutcomeTimedOut:
+		r.Unchecked = append(r.Unchecked, name)
+	}
+}
+
+// classifyRunnerOutcome maps a linter process result to a verdict. Only an
+// exit code of zero with no findings is clean; a timeout, a non-zero exit with
+// no parseable diagnostics, or a parseable finding is never clean.
+func classifyRunnerOutcome(name, output string, exitCode int, timedOut bool, diags []Diagnostic) RunnerOutcome {
+	if timedOut {
+		return RunnerOutcome{Name: name, Status: RunnerOutcomeTimedOut, Reason: "timed out after " + externalLinterTimeout.String()}
+	}
+	if len(diags) > 0 {
+		return RunnerOutcome{Name: name, Status: RunnerOutcomeFindings}
+	}
+	if exitCode != 0 {
+		reason := "exited " + fmt.Sprintf("%d", exitCode)
+		if line := firstNonEmptyLine(output); line != "" {
+			reason += ": " + line
+		}
+		return RunnerOutcome{Name: name, Status: RunnerOutcomeFailed, Reason: reason}
+	}
+	return RunnerOutcome{Name: name, Status: RunnerOutcomeClean}
+}
+
+func firstNonEmptyLine(s string) string {
+	for _, line := range strings.Split(s, "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func runExternalLinters(parent context.Context, cfg LensConfig, cwd, abs, rel, lang string) linterRunResult {
 	if parent == nil {
 		parent = context.Background()
 	}
-	var diags []Diagnostic
-	var runners []string
-	var skipped []string
+	projectTrusted := cfg.ProjectTrusted
+	var res linterRunResult
 
 	switch lang {
 	case "go":
@@ -481,66 +681,83 @@ func runExternalLinters(parent context.Context, projectTrusted bool, cwd, abs, r
 			dir := filepath.Dir(abs)
 			if hasGoModUpward(dir) {
 				if !projectTrusted {
-					skipped = append(skipped, "go-vet")
+					res.skip("go-vet", "untrusted project")
 				} else {
-					runners = append(runners, "go-vet")
-					out, exitCode := runBoundedCmd(parent, dir, nil, "go", "vet", ".")
-					if exitCode != 0 && strings.TrimSpace(out) != "" {
-						diags = append(diags, parseColonDiagnostics(out, rel, "go-vet", "go-vet", true)...)
+					res.Runners = append(res.Runners, "go-vet")
+					out, exitCode, timedOut := runBoundedCmd(parent, dir, nil, "go", "vet", ".")
+					var diags []Diagnostic
+					if !timedOut && exitCode != 0 && strings.TrimSpace(out) != "" {
+						diags = parseColonDiagnostics(out, rel, "go-vet", "go-vet", true)
 					}
+					res.Diags = append(res.Diags, diags...)
+					res.record("go-vet", out, exitCode, timedOut, diags)
 				}
 			}
 		}
-	case "typescript", "javascript":
+	case "typescript", "javascript", "vue":
 		if _, err := exec.LookPath("oxlint"); err == nil {
-			runners = append(runners, "oxlint")
+			res.Runners = append(res.Runners, "oxlint")
 			var out string
 			var exitCode int
+			var timedOut bool
 			if projectTrusted {
-				out, exitCode = runBoundedCmd(parent, cwd, nil, "oxlint", "--format", "unix", abs)
+				out, exitCode, timedOut = runBoundedCmd(parent, cwd, nil, "oxlint", "--format", "unix", abs)
 			} else {
 				// --no-config prevents loading project .oxlintrc.json (including jsPlugins).
-				out, exitCode = runBoundedCmd(parent, cwd, nil, "oxlint", "--no-config", "--format", "unix", abs)
+				out, exitCode, timedOut = runBoundedCmd(parent, cwd, nil, "oxlint", "--no-config", "--format", "unix", abs)
 			}
-			if exitCode != 0 && strings.TrimSpace(out) != "" {
-				diags = append(diags, parseColonDiagnostics(out, rel, "oxlint", "oxlint", true)...)
+			var diags []Diagnostic
+			if !timedOut && exitCode != 0 && strings.TrimSpace(out) != "" {
+				diags = parseColonDiagnostics(out, rel, "oxlint", "oxlint", true)
 			}
+			res.Diags = append(res.Diags, diags...)
+			res.record("oxlint", out, exitCode, timedOut, diags)
 		} else if _, err := exec.LookPath("eslint"); err == nil {
 			if !projectTrusted {
-				skipped = append(skipped, "eslint")
+				res.skip("eslint", "untrusted project")
 			} else {
-				runners = append(runners, "eslint")
-				out, exitCode := runBoundedCmd(parent, cwd, nil, "eslint", "--format", "unix", abs)
-				if exitCode != 0 && strings.TrimSpace(out) != "" {
-					diags = append(diags, parseColonDiagnostics(out, rel, "eslint", "eslint", true)...)
+				res.Runners = append(res.Runners, "eslint")
+				out, exitCode, timedOut := runBoundedCmd(parent, cwd, nil, "eslint", "--format", "unix", abs)
+				var diags []Diagnostic
+				if !timedOut && exitCode != 0 && strings.TrimSpace(out) != "" {
+					diags = parseColonDiagnostics(out, rel, "eslint", "eslint", true)
 				}
+				res.Diags = append(res.Diags, diags...)
+				res.record("eslint", out, exitCode, timedOut, diags)
 			}
 		}
 	case "python":
 		if _, err := exec.LookPath("ruff"); err == nil {
-			runners = append(runners, "ruff")
+			res.Runners = append(res.Runners, "ruff")
 			var out string
 			var exitCode int
+			var timedOut bool
 			if projectTrusted {
-				out, exitCode = runBoundedCmd(parent, cwd, nil, "ruff", "check", "--output-format", "concise", abs)
+				out, exitCode, timedOut = runBoundedCmd(parent, cwd, nil, "ruff", "check", "--output-format", "concise", abs)
 			} else {
 				// --isolated ignores project ruff.toml/pyproject.toml; --no-cache avoids writing into the untrusted tree.
-				out, exitCode = runBoundedCmd(parent, cwd, []string{"RUFF_NO_CACHE=1"}, "ruff", "check", "--isolated", "--no-cache", "--output-format", "concise", abs)
+				out, exitCode, timedOut = runBoundedCmd(parent, cwd, []string{"RUFF_NO_CACHE=1"}, "ruff", "check", "--isolated", "--no-cache", "--output-format", "concise", abs)
 			}
-			if exitCode != 0 && strings.TrimSpace(out) != "" {
-				diags = append(diags, parseColonDiagnostics(out, rel, "ruff", "ruff", true)...)
+			var diags []Diagnostic
+			if !timedOut && exitCode != 0 && strings.TrimSpace(out) != "" {
+				diags = parseColonDiagnostics(out, rel, "ruff", "ruff", true)
 			}
+			res.Diags = append(res.Diags, diags...)
+			res.record("ruff", out, exitCode, timedOut, diags)
 		}
 	case "rust":
 		if _, err := exec.LookPath("cargo"); err == nil && hasFileUpward(filepath.Dir(abs), "Cargo.toml") {
 			if !projectTrusted {
-				skipped = append(skipped, "cargo-check")
+				res.skip("cargo-check", "untrusted project")
 			} else {
-				runners = append(runners, "cargo-check")
-				out, exitCode := runBoundedCmd(parent, filepath.Dir(abs), nil, "cargo", "check", "--message-format=short")
-				if exitCode != 0 && strings.TrimSpace(out) != "" {
-					diags = append(diags, parseColonDiagnostics(out, rel, "cargo-check", "cargo-check", true)...)
+				res.Runners = append(res.Runners, "cargo-check")
+				out, exitCode, timedOut := runBoundedCmd(parent, filepath.Dir(abs), nil, "cargo", "check", "--message-format=short")
+				var diags []Diagnostic
+				if !timedOut && exitCode != 0 && strings.TrimSpace(out) != "" {
+					diags = parseColonDiagnostics(out, rel, "cargo-check", "cargo-check", true)
 				}
+				res.Diags = append(res.Diags, diags...)
+				res.record("cargo-check", out, exitCode, timedOut, diags)
 			}
 		}
 	}
@@ -548,22 +765,28 @@ func runExternalLinters(parent context.Context, projectTrusted bool, cwd, abs, r
 	// Optional ast-grep (`sg`) scan if installed and project has sgconfig.yml.
 	if _, err := exec.LookPath("sg"); err == nil && cwd != "" {
 		if fileExists(filepath.Join(cwd, "sgconfig.yml")) || fileExists(filepath.Join(cwd, ".sgconfig.yml")) {
-			if !projectTrusted {
-				skipped = append(skipped, "ast-grep")
-			} else {
-				runners = append(runners, "ast-grep")
-				out, exitCode := runBoundedCmd(parent, cwd, nil, "sg", "scan", abs)
-				if exitCode != 0 && strings.TrimSpace(out) != "" {
-					diags = append(diags, parseColonDiagnostics(out, rel, "ast-grep", "ast-grep", false)...)
+			switch {
+			case !cfg.AstGrepEnabled():
+				res.disable("ast-grep", "astGrep.enabled=false")
+			case !projectTrusted:
+				res.skip("ast-grep", "untrusted project")
+			default:
+				res.Runners = append(res.Runners, "ast-grep")
+				out, exitCode, timedOut := runBoundedCmd(parent, cwd, nil, "sg", "scan", abs)
+				var diags []Diagnostic
+				if !timedOut && exitCode != 0 && strings.TrimSpace(out) != "" {
+					diags = parseColonDiagnostics(out, rel, "ast-grep", "ast-grep", false)
 				}
+				res.Diags = append(res.Diags, diags...)
+				res.record("ast-grep", out, exitCode, timedOut, diags)
 			}
 		}
 	}
 
-	return diags, runners, skipped
+	return res
 }
 
-func runBoundedCmd(parent context.Context, dir string, extraEnv []string, bin string, args ...string) (string, int) {
+func runBoundedCmd(parent context.Context, dir string, extraEnv []string, bin string, args ...string) (string, int, bool) {
 	ctx, cancel := context.WithTimeout(parent, externalLinterTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
@@ -577,13 +800,14 @@ func runBoundedCmd(parent context.Context, dir string, extraEnv []string, bin st
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
 	err := cmd.Run()
+	timedOut := ctx.Err() == context.DeadlineExceeded
 	if err == nil {
-		return buf.String(), 0
+		return buf.String(), 0, timedOut
 	}
 	if exitErr, ok := err.(*exec.ExitError); ok {
-		return buf.String(), exitErr.ExitCode()
+		return buf.String(), exitErr.ExitCode(), timedOut
 	}
-	return buf.String(), 1
+	return buf.String(), 1, timedOut
 }
 
 var colonDiagRe = regexp.MustCompile(`^([^:\s][^:]*):(\d+)(?::(\d+))?:\s*(.+)$`)

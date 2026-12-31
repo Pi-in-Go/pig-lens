@@ -1,7 +1,7 @@
 <h1 align="center">pig-lens</h1>
 
 <p align="center">
-  Go port of pi-lens for PiG: read-before-edit guard, post-write checks, and impact cascade.
+  Go port of pi-lens for PiG 1.0.0: read-before-edit guard, post-write checks, and impact cascade.
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
 
 ---
 
-`pig-lens` ports [apmantza/pi-lens](https://github.com/apmantza/pi-lens) (commit `2d0c9d55cf`, MIT) to [PiG](https://github.com/MichaelKinsy/PiG) as a zero-Node Go extension and fused Piglet binary with read-only `.pi-lens.json` and `~/.pi-lens/config.json` drop-in support.
+`pig-lens` ports [apmantza/pi-lens](https://github.com/apmantza/pi-lens) v4.9.1 (commit `b6dba1653d`, MIT) to [PiG](https://github.com/Pi-in-Go/PiG) 1.0.0 (`0bb694b8`) as a zero-Node Go extension and fused Piglet binary with read-only `.pi-lens.json` and `~/.pi-lens/config.json` drop-in support.
 
 ## Build and run
 
@@ -37,9 +37,9 @@ pig piglet build dist/staged/piglets/pig-lens/piglet.yaml --format binary --out 
 
 | Surface | Details |
 | --- | --- |
-| Guards & pipeline | Read-before-edit evidence tracking, post-write secrets scan, syntax/complexity checks, bounded BFS impact cascade, inline blocker lifecycle |
-| Tools | `lens_diagnostics`, `symbol_search`, `effective_config`, `project_report`, `read_symbol`, `lens_diagnostic_detail` |
-| Commands | `/lens-toggle`, `/lens-context-toggle`, `/lens-widget-toggle`, `/lens-tdi`, `/lens-health`, `/lens-perf`, `/lens-config`, `/lens-reset` |
+| Guards & pipeline | Read-before-edit evidence tracking, post-write secrets scan (identifier-name filtering), generated-file (`linguist-generated`, lockfiles) detection, syntax/complexity checks, bounded BFS impact cascade (TS re-export chains, Dart, Vue, C#), inline blocker lifecycle with once-per-finding reporting, linter-coverage commit gate |
+| Tools | `lens_diagnostics`, `symbol_search`, `effective_config`, `project_report`, `read_symbol`, `lens_diagnostic_mark` |
+| Commands | `/lens-toggle`, `/lens-context-toggle`, `/lens-context-show-toggle`, `/lens-widget-toggle`, `/lens-tdi`, `/lens-health`, `/lens-perf`, `/lens-tools`, `/lens-allow-edit` |
 
 ## Layout
 

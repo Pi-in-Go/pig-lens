@@ -5,19 +5,20 @@
 ## Upstream Pin
 
 - **Name:** `apmantza/pi-lens`
-- **Version:** `4.6.1`
+- **Version:** `4.9.1`
 - **Repo:** https://github.com/apmantza/pi-lens
-- **Commit:** `84cb6ea7bd5357eef5d50a51fd279e86f42846a9`
+- **Commit:** `b6dba1653ddb5c40c184fb0f48e10565538fc4f7`
+- **Target PiG:** `1.0.0` (`0bb694b81fec37c898384b1b33948f79711cb67d`)
 
 ## Summary
 
 | Category | Total | Ported | Host | Designed Out | Gap | In-Scope % | Actionable % | Diff | Runtime | Unit |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `command` | 8 | 8 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 0 | 8 |
+| `command` | 9 | 9 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 0 | 9 |
 | `config` | 1 | 1 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 1 | 0 |
 | `permission` | 1 | 1 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 1 | 0 |
 | `tool` | 9 | 9 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 5 | 4 |
-| **overall** | **19** | **19** | **0** | **0** | **0** | **100.0%** | **100.0%** | **0** | **7** | **12** |
+| **overall** | **20** | **20** | **0** | **0** | **0** | **100.0%** | **100.0%** | **0** | **7** | **13** |
 
 ## command
 
@@ -25,6 +26,7 @@
 | --- | --- | --- | --- | --- | --- |
 | `command:lens-allow-edit` | /lens-allow-edit | `PORTED` | `unit-proven` | `components/pig-lens/extensions/pig-lens/read_guard.go:AllowEditOnce` | `components/pig-lens/extensions/pig-lens/extension_test.go:TestReadGuardLifecycleAndExemptions` |
 | `command:lens-context-toggle` | /lens-context-toggle | `PORTED` | `unit-proven` | `components/pig-lens/extensions/pig-lens/extension.go:registerCommands` | `components/pig-lens/extensions/pig-lens/extension_test.go:TestExtensionRegistrationToolsAndCommands` |
+| `command:lens-context-show-toggle` | /lens-context-show-toggle | `PORTED` | `unit-proven` | `components/pig-lens/extensions/pig-lens/extension.go:registerCommands` | `components/pig-lens/extensions/pig-lens/v491_test.go:TestReadOnlyToolResultDoesNotCreditEditAndShowToggleCommand` |
 | `command:lens-health` | /lens-health | `PORTED` | `unit-proven` | `components/pig-lens/extensions/pig-lens/extension.go:registerCommands` | `components/pig-lens/extensions/pig-lens/extension_test.go:TestExtensionRegistrationToolsAndCommands` |
 | `command:lens-perf` | /lens-perf | `PORTED` | `unit-proven` | `components/pig-lens/extensions/pig-lens/extension.go:registerCommands` | `components/pig-lens/extensions/pig-lens/extension_test.go:TestExtensionRegistrationToolsAndCommands` |
 | `command:lens-tdi` | /lens-tdi | `PORTED` | `unit-proven` | `components/pig-lens/extensions/pig-lens/extension.go:registerCommands` | `components/pig-lens/extensions/pig-lens/extension_test.go:TestSymbolSearchComplexityAndProjectReport` |

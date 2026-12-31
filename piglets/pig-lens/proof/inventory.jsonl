@@ -1,5 +1,6 @@
 {"id": "command:lens-allow-edit", "area": "command", "title": "/lens-allow-edit", "tier": "unit-proven"}
 {"id": "command:lens-context-toggle", "area": "command", "title": "/lens-context-toggle", "tier": "unit-proven"}
+{"id": "command:lens-context-show-toggle", "area": "command", "title": "/lens-context-show-toggle", "tier": "unit-proven"}
 {"id": "command:lens-health", "area": "command", "title": "/lens-health", "tier": "unit-proven"}
 {"id": "command:lens-perf", "area": "command", "title": "/lens-perf", "tier": "unit-proven"}
 {"id": "command:lens-tdi", "area": "command", "title": "/lens-tdi", "tier": "unit-proven"}

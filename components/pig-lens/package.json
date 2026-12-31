@@ -1,7 +1,7 @@
 {
   "name": "@pi-in-go/pig-lens",
   "version": "0.1.0",
-  "description": "Fast, zero-Node, pure-Go PiG v0.9.0 port of pi-lens: read-before-edit guard, real-time post-write diagnostics, secrets scan, structural rules, impact cascade, and TDI reports",
+  "description": "Fast, zero-Node, pure-Go PiG 1.0.0 port of pi-lens v4.9.1: read-before-edit guard, real-time post-write diagnostics, secrets scan, structural rules, impact cascade, and TDI reports",
   "keywords": [
     "pig-package",
     "pi-lens",

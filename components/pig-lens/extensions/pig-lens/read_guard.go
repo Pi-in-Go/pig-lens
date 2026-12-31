@@ -146,9 +146,46 @@ func (g *ReadGuard) AllowEditOnce(cwd, rawPath string) string {
 	return abs
 }
 
+// readOnlyToolNames are Pi's read-only tools. They never edit files and must
+// never be mistaken for editing tools even when another program changes a file
+// while one of them runs (upstream pi-lens #6721).
+var readOnlyToolNames = map[string]struct{}{
+	"read":           {},
+	"read_symbol":    {},
+	"read_enclosing": {},
+	"grep":           {},
+	"find":           {},
+	"ls":             {},
+	"todo":           {},
+}
+
+func normalizeToolName(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
+// IsReadOnlyToolName reports whether name is a Pi read-only tool.
+func IsReadOnlyToolName(name string) bool {
+	_, ok := readOnlyToolNames[normalizeToolName(name)]
+	return ok
+}
+
+// IsEditToolName reports whether name is a built-in mutating tool (edit/write).
+func IsEditToolName(name string) bool {
+	switch normalizeToolName(name) {
+	case "edit", "write":
+		return true
+	default:
+		return false
+	}
+}
+
 // CheckEdit evaluates whether toolName ("edit" or "write") on rawPath is permitted.
 func (g *ReadGuard) CheckEdit(cfg LensConfig, cwd, toolName, rawPath string) ReadGuardDecision {
 	if !cfg.Enabled || !cfg.ReadGuardEnabled() {
+		return ReadGuardDecision{Allowed: true}
+	}
+	toolName = normalizeToolName(toolName)
+	if IsReadOnlyToolName(toolName) {
 		return ReadGuardDecision{Allowed: true}
 	}
 	// Full-file replacement ("write") is always exempt per upstream pi-lens semantics.

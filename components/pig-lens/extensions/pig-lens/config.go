@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -26,6 +29,14 @@ type RuleConfig struct {
 // ToggleConfig represents an { "enabled": bool } toggle section.
 type ToggleConfig struct {
 	Enabled *bool `json:"enabled,omitempty"`
+}
+
+// ContextInjectionConfig configures automatic finding injection and display.
+type ContextInjectionConfig struct {
+	Enabled *bool `json:"enabled,omitempty"`
+	// Show draws delivered findings in the terminal; the agent always receives
+	// the same text. Defaults false.
+	Show *bool `json:"show,omitempty"`
 }
 
 // ReadGuardExemption defines a per-glob override for the read-before-edit guard.
@@ -52,20 +63,27 @@ type WidgetConfig struct {
 	Visible       *bool  `json:"visible,omitempty"`
 	HideWhenClean *bool  `json:"hideWhenClean,omitempty"`
 	Position      string `json:"position,omitempty"`
+	// AutoClearTurns retires a footer row after this many full untouched turns.
+	// 0 (default) keeps rows until a newer check replaces them.
+	AutoClearTurns int `json:"autoClearTurns,omitempty"`
 }
 
 // LensConfig is the resolved, effective pi-lens configuration.
 type LensConfig struct {
-	Enabled          bool                  `json:"enabled"`
-	Ignore           []string              `json:"ignore"`
-	Rules            map[string]RuleConfig `json:"rules"`
-	Format           ToggleConfig          `json:"format"`
-	Autofix          ToggleConfig          `json:"autofix"`
-	ReadGuard        ReadGuardConfig       `json:"readGuard"`
-	ContextInjection ToggleConfig          `json:"contextInjection"`
-	Tools            ToolsConfig           `json:"tools"`
-	Widget           WidgetConfig          `json:"widget"`
-	MaxProjectFiles  int                   `json:"maxProjectFiles"`
+	Enabled          bool                   `json:"enabled"`
+	Ignore           []string               `json:"ignore"`
+	Rules            map[string]RuleConfig  `json:"rules"`
+	Format           ToggleConfig           `json:"format"`
+	Autofix          ToggleConfig           `json:"autofix"`
+	ReadGuard        ReadGuardConfig        `json:"readGuard"`
+	ContextInjection ContextInjectionConfig `json:"contextInjection"`
+	Tools            ToolsConfig            `json:"tools"`
+	Widget           WidgetConfig           `json:"widget"`
+	Opengrep         ToggleConfig           `json:"opengrep"`
+	AstGrep          ToggleConfig           `json:"astGrep"`
+	Zizmor           ToggleConfig           `json:"zizmor"`
+	Typos            ToggleConfig           `json:"typos"`
+	MaxProjectFiles  int                    `json:"maxProjectFiles"`
 	// Provenance (read-only discovery metadata)
 	GlobalConfigPath     string   `json:"globalConfigPath,omitempty"`
 	ProjectFiles         []string `json:"projectFiles,omitempty"`
@@ -77,17 +95,56 @@ type LensConfig struct {
 // rawConfigFile is the JSON shape accepted from both ~/.pi-lens/config.json
 // and project .pi-lens.json files.
 type rawConfigFile struct {
-	Lens             *ToggleConfig         `json:"lens,omitempty"`
-	Enabled          *bool                 `json:"enabled,omitempty"`
-	Ignore           []string              `json:"ignore,omitempty"`
-	Rules            map[string]RuleConfig `json:"rules,omitempty"`
-	Format           *ToggleConfig         `json:"format,omitempty"`
-	Autofix          *ToggleConfig         `json:"autofix,omitempty"`
-	ReadGuard        *ReadGuardConfig      `json:"readGuard,omitempty"`
-	ContextInjection *ToggleConfig         `json:"contextInjection,omitempty"`
-	Tools            *ToolsConfig          `json:"tools,omitempty"`
-	Widget           *WidgetConfig         `json:"widget,omitempty"`
-	MaxProjectFiles  *int                  `json:"maxProjectFiles,omitempty"`
+	Lens             *ToggleConfig           `json:"lens,omitempty"`
+	Enabled          *bool                   `json:"enabled,omitempty"`
+	Ignore           []string                `json:"ignore,omitempty"`
+	Rules            map[string]RuleConfig   `json:"rules,omitempty"`
+	Format           *ToggleConfig           `json:"format,omitempty"`
+	Autofix          *ToggleConfig           `json:"autofix,omitempty"`
+	ReadGuard        *ReadGuardConfig        `json:"readGuard,omitempty"`
+	ContextInjection *ContextInjectionConfig `json:"contextInjection,omitempty"`
+	Tools            *ToolsConfig            `json:"tools,omitempty"`
+	Widget           *rawWidgetConfig        `json:"widget,omitempty"`
+	Opengrep         *ToggleConfig           `json:"opengrep,omitempty"`
+	AstGrep          *ToggleConfig           `json:"astGrep,omitempty"`
+	Zizmor           *ToggleConfig           `json:"zizmor,omitempty"`
+	Typos            *ToggleConfig           `json:"typos,omitempty"`
+	MaxProjectFiles  *int                    `json:"maxProjectFiles,omitempty"`
+}
+
+// wholeNumberSetting accepts any JSON value and records whether it was a
+// non-negative whole number. Wrong-typed or out-of-range values are kept as
+// invalid so the loader can warn and ignore them instead of failing the file.
+type wholeNumberSetting struct {
+	Present bool
+	Valid   bool
+	Value   int
+}
+
+func (w *wholeNumberSetting) UnmarshalJSON(data []byte) error {
+	w.Present = true
+	if string(bytes.TrimSpace(data)) == "null" {
+		return nil
+	}
+	var n float64
+	if err := json.Unmarshal(data, &n); err != nil {
+		return nil
+	}
+	if math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || n != math.Trunc(n) || n > 2147483647 {
+		return nil
+	}
+	w.Value = int(n)
+	w.Valid = true
+	return nil
+}
+
+// rawWidgetConfig is the JSON shape of widget; autoClearTurns is parsed
+// leniently so an invalid value warns and is ignored.
+type rawWidgetConfig struct {
+	Visible        *bool               `json:"visible,omitempty"`
+	HideWhenClean  *bool               `json:"hideWhenClean,omitempty"`
+	Position       string              `json:"position,omitempty"`
+	AutoClearTurns *wholeNumberSetting `json:"autoClearTurns,omitempty"`
 }
 
 // DefaultConfig returns upstream-compatible pi-lens defaults.
@@ -120,13 +177,17 @@ func DefaultConfig() LensConfig {
 				{Pattern: "*.log", Mode: "allow"},
 			},
 		},
-		ContextInjection: ToggleConfig{Enabled: new(true)},
+		ContextInjection: ContextInjectionConfig{Enabled: new(true), Show: new(false)},
 		Tools:            ToolsConfig{Lazy: new(true)},
 		Widget: WidgetConfig{
 			Visible:       new(true),
 			HideWhenClean: new(false),
 			Position:      "belowEditor",
 		},
+		Opengrep:        ToggleConfig{Enabled: new(true)},
+		AstGrep:         ToggleConfig{Enabled: new(true)},
+		Zizmor:          ToggleConfig{Enabled: new(true)},
+		Typos:           ToggleConfig{Enabled: new(true)},
 		MaxProjectFiles: defaultMaxProjectFiles,
 	}
 }
@@ -311,8 +372,13 @@ func mergeRawConfig(dst *LensConfig, src rawConfigFile) {
 			dst.ReadGuard.Exemptions = append([]ReadGuardExemption(nil), src.ReadGuard.Exemptions...)
 		}
 	}
-	if src.ContextInjection != nil && src.ContextInjection.Enabled != nil {
-		dst.ContextInjection.Enabled = new(*src.ContextInjection.Enabled)
+	if src.ContextInjection != nil {
+		if src.ContextInjection.Enabled != nil {
+			dst.ContextInjection.Enabled = new(*src.ContextInjection.Enabled)
+		}
+		if src.ContextInjection.Show != nil {
+			dst.ContextInjection.Show = new(*src.ContextInjection.Show)
+		}
 	}
 	if src.Tools != nil && src.Tools.Lazy != nil {
 		dst.Tools.Lazy = new(*src.Tools.Lazy)
@@ -326,6 +392,26 @@ func mergeRawConfig(dst *LensConfig, src rawConfigFile) {
 		}
 		if src.Widget.Position != "" {
 			dst.Widget.Position = src.Widget.Position
+		}
+		if src.Widget.AutoClearTurns != nil && src.Widget.AutoClearTurns.Present {
+			if src.Widget.AutoClearTurns.Valid {
+				dst.Widget.AutoClearTurns = src.Widget.AutoClearTurns.Value
+			} else {
+				dst.Warnings = append(dst.Warnings, "widget.autoClearTurns must be a whole number of 0 or more; ignored")
+			}
+		}
+	}
+	for _, toggle := range []struct {
+		src *ToggleConfig
+		dst *ToggleConfig
+	}{
+		{src.Opengrep, &dst.Opengrep},
+		{src.AstGrep, &dst.AstGrep},
+		{src.Zizmor, &dst.Zizmor},
+		{src.Typos, &dst.Typos},
+	} {
+		if toggle.src != nil && toggle.src.Enabled != nil {
+			toggle.dst.Enabled = new(*toggle.src.Enabled)
 		}
 	}
 	if src.MaxProjectFiles != nil && *src.MaxProjectFiles > 0 {
@@ -437,13 +523,44 @@ func mergeRawConfigStricterOnly(dst *LensConfig, src rawConfigFile) []string {
 		}
 	}
 
-	// ContextInjection: may enable, never disable.
-	if src.ContextInjection != nil && src.ContextInjection.Enabled != nil {
-		if *src.ContextInjection.Enabled {
-			dst.ContextInjection.Enabled = new(true)
-		} else if dst.ContextInjectionEnabled() {
-			skipped = append(skipped, "contextInjection.enabled=false")
+	// ContextInjection: may enable, never disable. Showing findings is display-only.
+	if src.ContextInjection != nil {
+		if src.ContextInjection.Enabled != nil {
+			if *src.ContextInjection.Enabled {
+				dst.ContextInjection.Enabled = new(true)
+			} else if dst.ContextInjectionEnabled() {
+				skipped = append(skipped, "contextInjection.enabled=false")
+			}
 		}
+		if src.ContextInjection.Show != nil {
+			dst.ContextInjection.Show = new(*src.ContextInjection.Show)
+		}
+	}
+
+	// Auxiliary scanners: a project may keep one on, never switch it off in an
+	// untrusted project.
+	for _, toggle := range []struct {
+		name string
+		src  *ToggleConfig
+		dst  *ToggleConfig
+	}{
+		{"opengrep", src.Opengrep, &dst.Opengrep},
+		{"astGrep", src.AstGrep, &dst.AstGrep},
+		{"zizmor", src.Zizmor, &dst.Zizmor},
+		{"typos", src.Typos, &dst.Typos},
+	} {
+		if toggle.src != nil && toggle.src.Enabled != nil {
+			if *toggle.src.Enabled {
+				toggle.dst.Enabled = new(true)
+			} else if toggleEnabled(*toggle.dst) {
+				skipped = append(skipped, toggle.name+".enabled=false")
+			}
+		}
+	}
+
+	// Widget autoClearTurns: project override is ignored when untrusted.
+	if src.Widget != nil && src.Widget.AutoClearTurns != nil && src.Widget.AutoClearTurns.Present {
+		skipped = append(skipped, "widget.autoClearTurns")
 	}
 
 	// Widget visibility: may show, never hide.
@@ -545,6 +662,28 @@ func (c LensConfig) ContextInjectionEnabled() bool {
 	return c.ContextInjection.Enabled == nil || *c.ContextInjection.Enabled
 }
 
+// ContextInjectionShow reports whether delivered findings are displayed in the
+// terminal for the session. Defaults false.
+func (c LensConfig) ContextInjectionShow() bool {
+	return c.ContextInjection.Show != nil && *c.ContextInjection.Show
+}
+
+func toggleEnabled(t ToggleConfig) bool {
+	return t.Enabled == nil || *t.Enabled
+}
+
+// OpengrepEnabled reports whether the opengrep auxiliary scanner is enabled.
+func (c LensConfig) OpengrepEnabled() bool { return toggleEnabled(c.Opengrep) }
+
+// AstGrepEnabled reports whether the ast-grep auxiliary scanner is enabled.
+func (c LensConfig) AstGrepEnabled() bool { return toggleEnabled(c.AstGrep) }
+
+// ZizmorEnabled reports whether the zizmor auxiliary scanner is enabled.
+func (c LensConfig) ZizmorEnabled() bool { return toggleEnabled(c.Zizmor) }
+
+// TyposEnabled reports whether the typos auxiliary scanner is enabled.
+func (c LensConfig) TyposEnabled() bool { return toggleEnabled(c.Typos) }
+
 // FormatEnabled reports whether auto-format is enabled.
 func (c LensConfig) FormatEnabled() bool {
 	return c.Format.Enabled == nil || *c.Format.Enabled
@@ -563,6 +702,283 @@ func (c LensConfig) WidgetVisible() bool {
 // WidgetHideWhenClean reports whether the diagnostics widget hides when zero issues exist.
 func (c LensConfig) WidgetHideWhenClean() bool {
 	return c.Widget.HideWhenClean != nil && *c.Widget.HideWhenClean
+}
+
+var wholeNumberEnvRe = regexp.MustCompile(`^(\d+)(?:\s*ms)?$`)
+
+// parseWholeNumberEnv implements the shared whole-number text rule for numeric
+// PI_LENS_* knobs: the value is a whole decimal number, optionally followed by
+// a lowercase `ms` suffix, with surrounding spaces allowed. Anything else
+// (`10s`, `2m`, `2e5`, `-5`, `12.5`, `Infinity`, `12MS`, `abc`) is refused.
+func parseWholeNumberEnv(raw string) (int, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	m := wholeNumberEnvRe.FindStringSubmatch(s)
+	if m == nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// NonNegativeIntEnv reads a non-negative whole-number PI_LENS_* knob. An unset
+// or blank value, or a refused value, returns fallback. Zero is a valid value.
+// A positive max clamps the result.
+func NonNegativeIntEnv(name string, fallback, max int) int {
+	raw, ok := os.LookupEnv(name)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return fallback
+	}
+	n, ok := parseWholeNumberEnv(raw)
+	if !ok {
+		return fallback
+	}
+	if max > 0 && n > max {
+		n = max
+	}
+	return n
+}
+
+// PositiveIntEnv reads a positive whole-number PI_LENS_* knob. Zero, invalid
+// text, and an unset/blank value return fallback. A positive max clamps it.
+func PositiveIntEnv(name string, fallback, max int) int {
+	raw, ok := os.LookupEnv(name)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return fallback
+	}
+	n, ok := parseWholeNumberEnv(raw)
+	if !ok || n <= 0 {
+		return fallback
+	}
+	if max > 0 && n > max {
+		n = max
+	}
+	return n
+}
+
+var (
+	lockfileNames = map[string]struct{}{
+		"package-lock.json":   {},
+		"packages.lock.json":  {},
+		"npm-shrinkwrap.json": {},
+		"pnpm-lock.yaml":      {},
+		"aube-lock.yaml":      {},
+		"yarn.lock":           {},
+		"bun.lock":            {},
+		"bun.lockb":           {},
+		"deno.lock":           {},
+		"cargo.lock":          {},
+		"composer.lock":       {},
+		"gemfile.lock":        {},
+		"poetry.lock":         {},
+		"pdm.lock":            {},
+		"uv.lock":             {},
+		"pipfile.lock":        {},
+		"mix.lock":            {},
+		"pubspec.lock":        {},
+		"package.resolved":    {},
+		"podfile.lock":        {},
+		"cartfile.resolved":   {},
+		"gradle.lockfile":     {},
+		"renv.lock":           {},
+		"conda-lock.yml":      {},
+		"stack.yaml.lock":     {},
+		"flake.lock":          {},
+		"go.sum":              {},
+	}
+	generatedDirNames = map[string]struct{}{
+		"generated":          {},
+		"__generated__":      {},
+		"codegen":            {},
+		"__codegen__":        {},
+		"generated-sources":  {},
+		"generated_sources":  {},
+		"dist":               {},
+		"openapi-generated":  {},
+		".openapi-generator": {},
+	}
+	generatedFilePatterns = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)(^|[._-])generated([._-]|$)`),
+		regexp.MustCompile(`(?i)(^|[._-])gen([._-])`),
+		regexp.MustCompile(`(?i)_generated\.(go|rs|py|rb|java|kt|ts|tsx|js|jsx|mjs|cjs)$`),
+		regexp.MustCompile(`(?i)_gen\.(go|rs|py|rb|java|kt|ts|tsx|js|jsx|mjs|cjs)$`),
+		regexp.MustCompile(`(?i)\.pb\.(go|ts|tsx|js|jsx|mjs|cjs)$`),
+		regexp.MustCompile(`(?i)_pb2(_grpc)?\.py$`),
+		regexp.MustCompile(`(?i)\.sql\.(go|ts|js)$`),
+		regexp.MustCompile(`(?i)_sqlc\.go$`),
+		regexp.MustCompile(`(?i)\.g\.([jt]sx?|mjs|cjs|rs|go)$`),
+		regexp.MustCompile(`(?i)\.min\.(js|mjs|cjs|css)$`),
+		regexp.MustCompile(`(?i)\.(bundle|chunk)\.(js|mjs|cjs|css)$`),
+	}
+	gitAttrLinguistRe = regexp.MustCompile(`(?i)^linguist-generated(?:=(.*))?$`)
+)
+
+// IsGeneratedFile reports whether relPath is generated or an artifact, using
+// path/lockfile rules plus the repository's .gitattributes linguist-generated
+// attribute. Secret scanning still covers generated files.
+func IsGeneratedFile(cwd, relPath string) bool {
+	rel := filepath.ToSlash(strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(relPath)), "./"))
+	if rel == "" {
+		return false
+	}
+	if isGeneratedArtifactPath(rel) {
+		return true
+	}
+	return isLinguistGenerated(cwd, rel)
+}
+
+func isGeneratedArtifactPath(rel string) bool {
+	base := strings.ToLower(filepath.Base(rel))
+	if _, ok := lockfileNames[base]; ok {
+		return true
+	}
+	segments := strings.Split(rel, "/")
+	for _, seg := range segments[:len(segments)-1] {
+		if _, ok := generatedDirNames[strings.ToLower(seg)]; ok {
+			return true
+		}
+	}
+	for _, re := range generatedFilePatterns {
+		if re.MatchString(base) {
+			return true
+		}
+	}
+	return false
+}
+
+// isLinguistGenerated evaluates .gitattributes `linguist-generated` for rel.
+// A "set" or "true" answer counts; false/unset/unspecified does not. It walks
+// ancestor .gitattributes files (outermost first, nearest last so the nearest
+// file wins) and .git/info/attributes. Failures fall back to false and leave
+// the path/content rules in charge.
+func isLinguistGenerated(cwd, rel string) bool {
+	if cwd == "" {
+		return false
+	}
+	absRoot := resolvePath(cwd, ".")
+	absFile := resolvePath(cwd, rel)
+	if absRoot == "" || absFile == "" {
+		return false
+	}
+	// Find the repository root (nearest .git) if any, else cwd.
+	root := absRoot
+	for dir := filepath.Dir(absFile); ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			root = dir
+			break
+		}
+		if dir == filepath.Dir(dir) {
+			break
+		}
+	}
+	fileDir := filepath.Dir(absFile)
+	var attrFiles []string
+	if infoAttr := filepath.Join(root, ".git", "info", "attributes"); fileExists(infoAttr) {
+		attrFiles = append(attrFiles, infoAttr)
+	}
+	var dirs []string
+	for dir := fileDir; ; dir = filepath.Dir(dir) {
+		if relToRoot, err := filepath.Rel(root, dir); err == nil && !strings.HasPrefix(relToRoot, "..") {
+			dirs = append(dirs, dir)
+		} else {
+			break
+		}
+		if dir == root || dir == filepath.Dir(dir) {
+			break
+		}
+	}
+	for i, j := 0, len(dirs)-1; i < j; i, j = i+1, j-1 {
+		dirs[i], dirs[j] = dirs[j], dirs[i]
+	}
+	for _, dir := range dirs {
+		if p := filepath.Join(dir, ".gitattributes"); fileExists(p) {
+			attrFiles = append(attrFiles, p)
+		}
+	}
+	value := false
+	set := false
+	for _, attrFile := range attrFiles {
+		data, err := os.ReadFile(attrFile)
+		if err != nil {
+			continue
+		}
+		attrDir := filepath.Dir(attrFile)
+		if filepath.Base(attrDir) == "info" && filepath.Base(filepath.Dir(attrDir)) == ".git" {
+			attrDir = root
+		}
+		relForAttr, err := filepath.Rel(attrDir, absFile)
+		if err != nil {
+			continue
+		}
+		relForAttr = filepath.ToSlash(relForAttr)
+		if strings.HasPrefix(relForAttr, "..") {
+			continue
+		}
+		for _, rawLine := range strings.Split(string(data), "\n") {
+			line := strings.TrimSpace(rawLine)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			fields := strings.Fields(line)
+			if len(fields) < 2 {
+				continue
+			}
+			pattern := fields[0]
+			if !matchGitAttrPattern(pattern, relForAttr) {
+				continue
+			}
+			for _, token := range fields[1:] {
+				if token == "-linguist-generated" {
+					value, set = false, true
+					continue
+				}
+				if token == "!linguist-generated" {
+					value, set = false, false
+					continue
+				}
+				m := gitAttrLinguistRe.FindStringSubmatch(token)
+				if m == nil {
+					continue
+				}
+				if m[1] == "" {
+					value, set = true, true
+				} else {
+					switch strings.ToLower(m[1]) {
+					case "true", "set":
+						value, set = true, true
+					case "false", "unset":
+						value, set = false, true
+					}
+				}
+			}
+		}
+	}
+	return set && value
+}
+
+func matchGitAttrPattern(pattern, rel string) bool {
+	pat := strings.TrimSpace(pattern)
+	if pat == "" {
+		return false
+	}
+	rel = strings.TrimPrefix(rel, "./")
+	if strings.HasPrefix(pat, "/") {
+		pat = strings.TrimPrefix(pat, "/")
+	}
+	if !strings.Contains(pat, "/") {
+		if ok, _ := filepath.Match(pat, filepath.Base(rel)); ok {
+			return true
+		}
+	}
+	if ok, _ := filepath.Match(pat, rel); ok {
+		return true
+	}
+	return matchGlob(pat, rel)
 }
 
 // matchGlob matches simple gitignore-style patterns including `**` prefix/suffix and basename globs.
