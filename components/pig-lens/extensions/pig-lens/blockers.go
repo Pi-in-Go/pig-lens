@@ -50,6 +50,22 @@ type DiagnosticDisposition struct {
 	SetAt  time.Time `json:"setAt"`
 }
 
+// RunnerGap records a linter/scanner that did not finish cleanly (skipped,
+// failed, or timed out) for a file. A commit gate must never treat such a
+// result as clean.
+type RunnerGap struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// UncheckedRecord records incomplete linter coverage for a single file.
+type UncheckedRecord struct {
+	File    string      `json:"file"`
+	Runners []RunnerGap `json:"runners"`
+	Turn    int         `json:"turn"`
+}
+
 // BlockerStore manages per-file inline blockers, write-ordering tokens,
 // diagnostic dispositions, turn-end replays, and context-injection queue.
 type BlockerStore struct {
@@ -59,9 +75,13 @@ type BlockerStore struct {
 	blockers     map[string]*InlineBlockerRecord
 	allDiags     map[string][]Diagnostic
 	dispositions map[string]DiagnosticDisposition
+	unchecked    map[string]UncheckedRecord
+	rowTurns     map[string]int
+	told         map[string]bool
 	contextQueue []string
 	totalSeen    int
 	totalCleared int
+	autoCleared  int
 }
 
 // NewBlockerStore initializes an empty BlockerStore.
@@ -70,6 +90,9 @@ func NewBlockerStore() *BlockerStore {
 		blockers:     make(map[string]*InlineBlockerRecord),
 		allDiags:     make(map[string][]Diagnostic),
 		dispositions: make(map[string]DiagnosticDisposition),
+		unchecked:    make(map[string]UncheckedRecord),
+		rowTurns:     make(map[string]int),
+		told:         make(map[string]bool),
 	}
 }
 
@@ -83,10 +106,55 @@ func (s *BlockerStore) NextWriteToken() uint64 {
 
 // AdvanceTurn increments the active turn counter.
 func (s *BlockerStore) AdvanceTurn() int {
+	return s.AdvanceTurnWithAutoClear(0)
+}
+
+// AdvanceTurnWithAutoClear increments the active turn counter and, when
+// autoClearTurns is positive, retires footer rows that hold no signal after
+// more than autoClearTurns full untouched turns. A row written in turn T
+// survives the boundary closing T and clears at the first later boundary with
+// no new evidence. Returns the number of rows retired.
+func (s *BlockerStore) AdvanceTurnWithAutoClear(autoClearTurns int) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.currentTurn++
-	return s.currentTurn
+	if autoClearTurns <= 0 {
+		return 0
+	}
+	cleared := 0
+	for file, touched := range s.rowTurns {
+		if s.currentTurn-touched <= autoClearTurns {
+			continue
+		}
+		if rec, ok := s.blockers[file]; ok && len(rec.Items) > 0 {
+			continue
+		}
+		if len(s.allDiags[file]) > 0 {
+			continue
+		}
+		if u, ok := s.unchecked[file]; ok && len(u.Runners) > 0 {
+			continue
+		}
+		delete(s.rowTurns, file)
+		cleared++
+	}
+	s.autoCleared += cleared
+	return cleared
+}
+
+// RowCount returns the number of tracked per-file rows (checked files,
+// including clean ones) still held by the store.
+func (s *BlockerStore) RowCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.rowTurns)
+}
+
+// AutoClearedCount returns how many stale rows autoClearTurns retired.
+func (s *BlockerStore) AutoClearedCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.autoCleared
 }
 
 // CurrentTurn returns the current turn number.
@@ -173,9 +241,11 @@ func isSuppressingStatus(status string) bool {
 }
 
 // ApplyCheckResult updates diagnostics and blocker state for file, respecting writeToken ordering.
-// If blocking diagnostics are empty and writeToken >= existing token, any active blocker for file is retired.
+// If blocking diagnostics are empty, no runner gap was reported, and writeToken >= existing token,
+// any active blocker for file is retired. A skipped/failed/timed-out runner records a coverage gap
+// that keeps the commit gate closed and prevents the file from reading as clean.
 // Returns true if this result was applied (not stale).
-func (s *BlockerStore) ApplyCheckResult(file string, writeToken uint64, fileSHA string, runners []string, diags []Diagnostic) bool {
+func (s *BlockerStore) ApplyCheckResult(file string, writeToken uint64, fileSHA string, runners []string, diags []Diagnostic, gaps ...RunnerGap) bool {
 	normFile := normalizeFileKey(file)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -185,11 +255,19 @@ func (s *BlockerStore) ApplyCheckResult(file string, writeToken uint64, fileSHA 
 		return false
 	}
 
+	s.rowTurns[normFile] = s.currentTurn
 	filtered := s.filterUnlocked(diags)
 	if len(filtered) == 0 {
 		delete(s.allDiags, normFile)
 	} else {
 		s.allDiags[normFile] = append([]Diagnostic(nil), filtered...)
+	}
+
+	if len(gaps) > 0 {
+		cp := append([]RunnerGap(nil), gaps...)
+		s.unchecked[normFile] = UncheckedRecord{File: normFile, Runners: cp, Turn: s.currentTurn}
+	} else {
+		delete(s.unchecked, normFile)
 	}
 
 	var blocking []Diagnostic
@@ -201,6 +279,11 @@ func (s *BlockerStore) ApplyCheckResult(file string, writeToken uint64, fileSHA 
 	}
 
 	if len(blocking) == 0 {
+		if len(gaps) > 0 {
+			// Incomplete linter coverage: keep any existing blocker and never
+			// report the file clean.
+			return true
+		}
 		if _, had := s.blockers[normFile]; had {
 			delete(s.blockers, normFile)
 			s.totalCleared++
@@ -256,9 +339,28 @@ func (s *BlockerStore) Counts() (int, int) {
 
 // IssuesStatusText formats the upstream `pi-lens-issues` status string:
 // `●<N>E !<N>W` (or subset) when issues exist, or `✓ clean` when none.
+// Unchecked linter coverage is never reported as clean; it adds `?<N>U`.
 func (s *BlockerStore) IssuesStatusText() string {
-	errs, warns := s.Counts()
-	if errs == 0 && warns == 0 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var errs, warns int
+	for _, list := range s.allDiags {
+		for _, d := range list {
+			switch d.Severity {
+			case SeverityError:
+				errs++
+			case SeverityWarning:
+				warns++
+			}
+		}
+	}
+	uncheckedFiles := 0
+	for _, rec := range s.unchecked {
+		if len(rec.Runners) > 0 {
+			uncheckedFiles++
+		}
+	}
+	if errs == 0 && warns == 0 && uncheckedFiles == 0 {
 		return "✓ clean"
 	}
 	var parts []string
@@ -268,7 +370,170 @@ func (s *BlockerStore) IssuesStatusText() string {
 	if warns > 0 {
 		parts = append(parts, fmt.Sprintf("!%dW", warns))
 	}
+	if uncheckedFiles > 0 {
+		parts = append(parts, fmt.Sprintf("?%dU", uncheckedFiles))
+	}
 	return strings.Join(parts, " ")
+}
+
+// UncheckedRunners returns the incomplete-coverage records for all files.
+func (s *BlockerStore) UncheckedRunners() []UncheckedRecord {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]UncheckedRecord, 0, len(s.unchecked))
+	for _, rec := range s.unchecked {
+		if len(rec.Runners) == 0 {
+			continue
+		}
+		cp := rec
+		cp.Runners = append([]RunnerGap(nil), rec.Runners...)
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].File < out[j].File })
+	return out
+}
+
+// CommitGateAllows reports whether the commit gate may treat the workspace as
+// clean. It refuses while any active blocker exists or any linter skipped,
+// failed, or timed out for a file.
+func (s *BlockerStore) CommitGateAllows() (bool, []string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var reasons []string
+	active := make([]string, 0, len(s.blockers))
+	for file := range s.blockers {
+		active = append(active, file)
+	}
+	sort.Strings(active)
+	for _, file := range active {
+		reasons = append(reasons, fmt.Sprintf("blocking findings in %s", file))
+	}
+	files := make([]string, 0, len(s.unchecked))
+	for file, rec := range s.unchecked {
+		if len(rec.Runners) > 0 {
+			files = append(files, file)
+		}
+	}
+	sort.Strings(files)
+	for _, file := range files {
+		rec := s.unchecked[file]
+		var names []string
+		for _, gap := range rec.Runners {
+			if gap.Status != "" {
+				names = append(names, gap.Name+" ("+gap.Status+")")
+			} else {
+				names = append(names, gap.Name)
+			}
+		}
+		reasons = append(reasons, fmt.Sprintf("%s not clean: %s", file, strings.Join(names, ", ")))
+	}
+	return len(reasons) == 0, reasons
+}
+
+// FormatBlockingReport renders blocking diagnostics for a write result. Each
+// finding is reported once: new errors keep their full text, repeated errors
+// collapse to one concise line, and warnings are only emitted when new.
+func (s *BlockerStore) FormatBlockingReport(file string, blocking []Diagnostic) string {
+	if len(blocking) == 0 {
+		return ""
+	}
+	s.mu.Lock()
+	body := s.reportLocked(blocking, true)
+	s.mu.Unlock()
+	if body == "" {
+		return ""
+	}
+	return fmt.Sprintf("\n🔴 STOP — %d issue(s) must be fixed:\n%s\n", len(blocking), body)
+}
+
+// FormatNewWarnings returns only warnings that have not been reported before.
+// Repeated warnings are omitted.
+func (s *BlockerStore) FormatNewWarnings(file string, diags []Diagnostic) string {
+	var warnings []Diagnostic
+	for _, d := range diags {
+		if d.Severity == SeverityWarning && !d.Blocking {
+			warnings = append(warnings, d)
+		}
+	}
+	if len(warnings) == 0 {
+		return ""
+	}
+	s.mu.Lock()
+	body := s.reportLocked(warnings, false)
+	s.mu.Unlock()
+	if body == "" {
+		return ""
+	}
+	return "\npi-lens warnings:\n" + body
+}
+
+// reportLocked formats diagnostics using the told-set. For errors (or
+// errorsOnly) every diagnostic is always shown, with repeats as a concise
+// line; for warnings-only mode new warnings are shown in full and repeats are
+// dropped.
+func (s *BlockerStore) reportLocked(diags []Diagnostic, errorsOnly bool) string {
+	var b strings.Builder
+	for _, d := range diags {
+		key := findingToldKey(d)
+		seen := s.told[key]
+		if seen && (!errorsOnly || d.Severity != SeverityError) {
+			continue
+		}
+		if seen {
+			loc := diagnosticLocation(d)
+			fmt.Fprintf(&b, "  - %s [%s/%s] still unresolved\n", loc, d.Source, d.Rule)
+			continue
+		}
+		s.told[key] = true
+		fmt.Fprintf(&b, "  - [%s/%s] %s: %s\n", d.Source, d.Rule, diagnosticLocation(d), d.Message)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func diagnosticLocation(d Diagnostic) string {
+	loc := d.File
+	if d.Line > 0 {
+		if d.Column > 0 {
+			loc = fmt.Sprintf("%s:%d:%d", d.File, d.Line, d.Column)
+		} else {
+			loc = fmt.Sprintf("%s:%d", d.File, d.Line)
+		}
+	}
+	return loc
+}
+
+func findingToldKey(d Diagnostic) string {
+	return fmt.Sprintf("%s|%d|%s|%s|%s", normalizeFileKey(d.File), d.Line, d.Rule, d.Severity, d.Message)
+}
+
+// ForgetTold clears the told set so findings repeat in full again, e.g. after
+// the conversation no longer holds them (compaction or /tree).
+func (s *BlockerStore) ForgetTold() {
+	s.mu.Lock()
+	s.told = make(map[string]bool)
+	s.mu.Unlock()
+}
+
+// FormatCascadeReport renders cascade findings with the same once-per-finding
+// rules as write results. Repeated cascade errors collapse to concise lines.
+func (s *BlockerStore) FormatCascadeReport(res CascadeResult) string {
+	if len(res.Findings) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, f := range res.Findings {
+		s.mu.Lock()
+		body := s.reportLocked(f.Diagnostics, true)
+		s.mu.Unlock()
+		if body == "" {
+			continue
+		}
+		if b.Len() == 0 {
+			fmt.Fprintf(&b, "\n📐 Cascade errors in %d neighbor file(s) — fix before finishing turn:\n", len(res.Findings))
+		}
+		fmt.Fprintf(&b, "<diagnostics file=%q>\n%s\n</diagnostics>\n", f.File, body)
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 // FormatBlockingBanner renders blocking diagnostics in upstream pi-lens format:
@@ -302,27 +567,32 @@ func FormatBlockingBanner(blocking []Diagnostic) string {
 	return b.String()
 }
 
-// FormatTurnEndReplay formats all surviving unresolved blockers for EventTurnEnd
-// using upstream `Unresolved from this turn — <path>:` headers.
+// FormatTurnEndReplay formats surviving unresolved blockers for EventTurnEnd
+// using upstream `Unresolved from this turn — <path>:` headers. Errors are
+// always reported (repeats as one concise line) and each full finding is only
+// emitted once per session/compaction window.
 func (s *BlockerStore) FormatTurnEndReplay() string {
-	active := s.ActiveBlockers()
-	if len(active) == 0 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.blockers) == 0 {
 		return ""
 	}
+	files := make([]string, 0, len(s.blockers))
+	for file := range s.blockers {
+		files = append(files, file)
+	}
+	sort.Strings(files)
 	var b strings.Builder
-	for _, rec := range active {
-		fmt.Fprintf(&b, "Unresolved from this turn — %s:\n", rec.File)
-		limit := len(rec.Items)
-		if limit > 10 {
-			limit = 10
+	for _, file := range files {
+		rec := s.blockers[file]
+		if rec == nil || len(rec.Items) == 0 {
+			continue
 		}
-		for i := 0; i < limit; i++ {
-			d := rec.Items[i]
-			fmt.Fprintf(&b, "  - [%s/%s] line %d: %s\n", d.Source, d.Rule, d.Line, d.Message)
+		body := s.reportLocked(rec.Items, true)
+		if body == "" {
+			continue
 		}
-		if len(rec.Items) > 10 {
-			fmt.Fprintf(&b, "  ... and %d more\n", len(rec.Items)-10)
-		}
+		fmt.Fprintf(&b, "Unresolved from this turn — %s:\n%s\n", rec.File, body)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

@@ -1,12 +1,10 @@
 name: pig-lens
-description: "Fast, zero-Node, pure-Go PiG v0.9.0 port of pi-lens (MIT) with read-before-edit guard, real-time post-write diagnostics, secrets scan, structural complexity/fan-out checks, impact cascade, and TDI project reports."
+description: "Fast, zero-Node, pure-Go PiG 1.0.0 port of pi-lens v4.9.1 (MIT) with read-before-edit guard, real-time post-write diagnostics, secrets scan, structural complexity/fan-out checks, generated-file detection, impact cascade, commit-gate coverage, and TDI project reports."
 release:
   version: 0.1.0
 build:
   extensionRealization: fused
   targets: [darwin/arm64, linux/amd64]
-
-tools: []
 
 packages:
   pig-lens: local:../../components/pig-lens
@@ -23,10 +21,3 @@ settings:
   quietStartup: true
 
 contextFiles: trusted-only
-
-projectTrust:
-  paths:
-    - .pi-lens.json
-    - pi-lens.json
-    - sgconfig.yml
-    - .sgconfig.yml

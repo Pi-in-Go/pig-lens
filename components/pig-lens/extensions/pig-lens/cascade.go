@@ -35,7 +35,12 @@ type CascadeResult struct {
 
 var (
 	jsImportPathRe = regexp.MustCompile(`(?:from\s+["']([^"']+)["']|require\(["']([^"']+)["']\))`)
+	jsReExportRe   = regexp.MustCompile(`(?m)^\s*export\s+(?:\*|\{[^}]*\})\s+from\s+["']([^"']+)["']`)
 	pyFromImportRe = regexp.MustCompile(`(?m)^\s*(?:from|import)\s+([A-Za-z0-9_.]+)`)
+	dartImportRe   = regexp.MustCompile(`(?m)^\s*(?:import|export|part)\s+['"]([^'"]+)['"]`)
+	csTypeRe       = regexp.MustCompile(`(?m)\b(?:class|interface|record|struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	csMethodRe     = regexp.MustCompile(`(?m)\b(?:public|private|protected|internal)\s+(?:static\s+|virtual\s+|override\s+|async\s+|sealed\s+|new\s+)*[A-Za-z_][A-Za-z0-9_<>\[\]?,.\s]*\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+	pubspecNameRe  = regexp.MustCompile(`(?m)^name:\s*([A-Za-z0-9_\-]+)`)
 )
 
 // FindReverseDependents discovers workspace files that import or reference changedPath
@@ -75,6 +80,13 @@ func FindReverseDependents(cfg LensConfig, cwd, changedPath string) []string {
 			}
 		}
 	}
+	// C# has no file-level import syntax: find callers/subclassers of uniquely
+	// named methods and types declared by the changed file.
+	if DetectLanguage(relChanged) == "csharp" {
+		for _, dep := range findCSharpReverseDependents(cwd, relChanged, allFiles) {
+			revGraph[relChanged] = append(revGraph[relChanged], dep)
+		}
+	}
 
 	// Bounded BFS from relChanged.
 	visited := map[string]bool{relChanged: true}
@@ -85,7 +97,8 @@ func FindReverseDependents(cfg LensConfig, cwd, changedPath string) []string {
 	queue := []qItem{{file: relChanged, depth: 0}}
 	var neighbors []string
 
-	for len(queue) > 0 && len(neighbors) < maxCascadeNeighbors {
+	neighborBudget := PositiveIntEnv("PI_LENS_CASCADE_NEIGHBOUR_BUDGET", maxCascadeNeighbors, 64)
+	for len(queue) > 0 && len(neighbors) < neighborBudget {
 		cur := queue[0]
 		queue = queue[1:]
 		if cur.depth >= maxCascadeDepth {
@@ -99,7 +112,7 @@ func FindReverseDependents(cfg LensConfig, cwd, changedPath string) []string {
 			}
 			visited[dep] = true
 			neighbors = append(neighbors, dep)
-			if len(neighbors) >= maxCascadeNeighbors {
+			if len(neighbors) >= neighborBudget {
 				break
 			}
 			queue = append(queue, qItem{file: dep, depth: cur.depth + 1})
@@ -183,7 +196,8 @@ func extractFileDependencies(cwd, absPath, relPath string) []string {
 	var deps []string
 
 	switch lang {
-	case "typescript", "javascript":
+	case "typescript", "javascript", "vue":
+		exts := []string{".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", ".vue", "/index.ts", "/index.js"}
 		matches := jsImportPathRe.FindAllStringSubmatch(text, -1)
 		for _, m := range matches {
 			spec := m[1]
@@ -193,7 +207,26 @@ func extractFileDependencies(cwd, absPath, relPath string) []string {
 			if !strings.HasPrefix(spec, ".") {
 				continue
 			}
-			if target := resolveRelativeImport(cwd, dir, spec, []string{".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", "/index.ts", "/index.js"}); target != "" {
+			if target := resolveRelativeImport(cwd, dir, spec, exts); target != "" {
+				deps = append(deps, target)
+			}
+		}
+		// Re-exports (`export * from "./x"`, `export { a } from "./x"`) form
+		// the chain a change travels through an index.ts barrel.
+		if lang != "vue" || strings.Contains(text, "<script") {
+			for _, m := range jsReExportRe.FindAllStringSubmatch(text, -1) {
+				spec := m[1]
+				if !strings.HasPrefix(spec, ".") {
+					continue
+				}
+				if target := resolveRelativeImport(cwd, dir, spec, exts); target != "" {
+					deps = append(deps, target)
+				}
+			}
+		}
+	case "dart":
+		for _, m := range dartImportRe.FindAllStringSubmatch(text, -1) {
+			if target := resolveDartImport(cwd, dir, m[1]); target != "" {
 				deps = append(deps, target)
 			}
 		}
@@ -252,28 +285,128 @@ func resolveRelativeImport(cwd, baseDir, spec string, exts []string) string {
 }
 
 var (
-	tsNamedImportRe = regexp.MustCompile(`import\s*\{([^}]+)\}\s*from\s*["']([^"']+)["']`)
-	tsExportNameRe  = regexp.MustCompile(`export\s+(?:async\s+)?(?:function|const|let|var|class|interface|type|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
+	tsNamedImportRe   = regexp.MustCompile(`import\s*\{([^}]+)\}\s*from\s*["']([^"']+)["']`)
+	tsExportNameRe    = regexp.MustCompile(`export\s+(?:async\s+)?(?:function|const|let|var|class|interface|type|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
+	tsStarReExportRe  = regexp.MustCompile(`export\s+\*\s+from\s*["']([^"']+)["']`)
+	tsNamedReExportRe = regexp.MustCompile(`export\s*\{([^}]*)\}\s*from\s*["']([^"']+)["']`)
 )
 
+var tsExts = []string{".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", "/index.ts", "/index.js"}
+
+func tsFileExports(cwd, rel string) map[string]bool {
+	exported := make(map[string]bool)
+	data, err := os.ReadFile(filepath.Join(cwd, filepath.FromSlash(rel)))
+	if err != nil {
+		return exported
+	}
+	text := string(data)
+	for _, m := range tsExportNameRe.FindAllStringSubmatch(text, -1) {
+		exported[m[1]] = true
+	}
+	// Local named exports (`export { a, b as c }`).
+	for _, m := range regexp.MustCompile(`(?m)^\s*export\s*\{([^}]*)\}\s*(?:;|$)`).FindAllStringSubmatch(text, -1) {
+		for _, raw := range strings.Split(m[1], ",") {
+			fields := strings.Fields(strings.TrimSpace(raw))
+			if len(fields) == 0 {
+				continue
+			}
+			name := fields[0]
+			if len(fields) >= 3 && fields[1] == "as" {
+				name = fields[2]
+			}
+			exported[name] = true
+		}
+	}
+	return exported
+}
+
+// tsReExportMap maps names exported by fileRel that originate in changedRel
+// to their original symbol name in changedRel. star is true when fileRel does
+// `export * from changedRel` (directly or through a chain of barrels).
+func tsReExportMap(cwd, fileRel, changedRel string, depth int) (map[string]string, bool) {
+	names := make(map[string]string)
+	if depth > 4 || fileRel == changedRel {
+		return names, false
+	}
+	data, err := os.ReadFile(filepath.Join(cwd, filepath.FromSlash(fileRel)))
+	if err != nil {
+		return names, false
+	}
+	text := string(data)
+	dir := filepath.Dir(filepath.Join(cwd, filepath.FromSlash(fileRel)))
+	chain := func(spec string) (map[string]string, bool) {
+		if !strings.HasPrefix(spec, ".") {
+			return nil, false
+		}
+		target := resolveRelativeImport(cwd, dir, spec, tsExts)
+		if target == "" {
+			return nil, false
+		}
+		if target == changedRel {
+			return nil, true
+		}
+		m, star := tsReExportMap(cwd, target, changedRel, depth+1)
+		return m, star
+	}
+	starAny := false
+	for _, m := range tsStarReExportRe.FindAllStringSubmatch(text, -1) {
+		if nested, star := chain(m[1]); star || len(nested) > 0 {
+			starAny = true
+			for local, orig := range nested {
+				if _, exists := names[local]; !exists {
+					names[local] = orig
+				}
+			}
+		}
+	}
+	for _, m := range tsNamedReExportRe.FindAllStringSubmatch(text, -1) {
+		nested, direct := chain(m[2])
+		if !direct && len(nested) == 0 {
+			continue
+		}
+		for _, raw := range strings.Split(m[1], ",") {
+			fields := strings.Fields(strings.TrimSpace(raw))
+			if len(fields) == 0 {
+				continue
+			}
+			orig := fields[0]
+			local := orig
+			if len(fields) >= 3 && fields[1] == "as" {
+				local = fields[2]
+			}
+			if direct {
+				names[local] = orig
+			} else if mapped, ok := nested[orig]; ok {
+				names[local] = mapped
+			} else {
+				// A nested barrel may carry the symbol without mapping if it
+				// re-exports it directly; keep the original name as fallback.
+				names[local] = orig
+			}
+		}
+	}
+	return names, starAny
+}
+
 // checkTSNamedImportBreakage checks if neighbor imports a named symbol from changedRel
-// that is no longer exported by changedRel.
+// (directly or through index.ts re-export chains) that is no longer exported by changedRel.
 func checkTSNamedImportBreakage(cwd, changedRel, neighborRel string) []Diagnostic {
 	changedAbs := filepath.Join(cwd, filepath.FromSlash(changedRel))
 	neighborAbs := filepath.Join(cwd, filepath.FromSlash(neighborRel))
-	changedBytes, err := os.ReadFile(changedAbs)
-	if err != nil {
+	if _, err := os.ReadFile(changedAbs); err != nil {
 		return nil
 	}
 	neighborBytes, err := os.ReadFile(neighborAbs)
 	if err != nil {
 		return nil
 	}
+	exported := tsFileExports(cwd, changedRel)
 
-	exported := make(map[string]bool)
-	for _, m := range tsExportNameRe.FindAllStringSubmatch(string(changedBytes), -1) {
-		exported[m[1]] = true
+	type reExportInfo struct {
+		names map[string]string
+		star  bool
 	}
+	cache := make(map[string]reExportInfo)
 
 	var diags []Diagnostic
 	neighborDir := filepath.Dir(neighborAbs)
@@ -287,9 +420,29 @@ func checkTSNamedImportBreakage(cwd, changedRel, neighborRel string) []Diagnosti
 		if !strings.HasPrefix(spec, ".") {
 			continue
 		}
-		target := resolveRelativeImport(cwd, neighborDir, spec, []string{".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", "/index.ts", "/index.js"})
-		if target != changedRel {
+		target := resolveRelativeImport(cwd, neighborDir, spec, tsExts)
+		if target == "" {
 			continue
+		}
+		var mapping map[string]string
+		var star bool
+		if target == changedRel {
+			direct := make(map[string]string)
+			for name := range exported {
+				direct[name] = name
+			}
+			mapping, star = direct, true
+		} else {
+			info, ok := cache[target]
+			if !ok {
+				names, s := tsReExportMap(cwd, target, changedRel, 0)
+				info = reExportInfo{names: names, star: s}
+				cache[target] = info
+			}
+			mapping, star = info.names, info.star
+			if len(mapping) == 0 && !star {
+				continue
+			}
 		}
 		for _, rawSym := range strings.Split(m[1], ",") {
 			sym := strings.TrimSpace(rawSym)
@@ -300,7 +453,13 @@ func checkTSNamedImportBreakage(cwd, changedRel, neighborRel string) []Diagnosti
 			if fields := strings.Fields(sym); len(fields) > 0 {
 				sym = fields[0]
 			}
-			if !exported[sym] {
+			orig := sym
+			if mapped, ok := mapping[sym]; ok {
+				orig = mapped
+			} else if !star {
+				continue
+			}
+			if !exported[orig] {
 				diags = append(diags, Diagnostic{
 					File:     neighborRel,
 					Line:     idx + 1,
@@ -314,6 +473,122 @@ func checkTSNamedImportBreakage(cwd, changedRel, neighborRel string) []Diagnosti
 		}
 	}
 	return diags
+}
+
+// resolveDartImport resolves Dart relative, package: and export/part sources
+// against the workspace and nearest pubspec.yaml.
+func resolveDartImport(cwd, fileDir, spec string) string {
+	if strings.HasPrefix(spec, "dart:") {
+		return ""
+	}
+	if strings.HasPrefix(spec, "package:") {
+		rest := strings.TrimPrefix(spec, "package:")
+		parts := strings.SplitN(rest, "/", 2)
+		if len(parts) != 2 {
+			return ""
+		}
+		pkgName, sub := parts[0], parts[1]
+		for dir := fileDir; ; dir = filepath.Dir(dir) {
+			manifest := filepath.Join(dir, "pubspec.yaml")
+			if fileExists(manifest) {
+				data, err := os.ReadFile(manifest)
+				if err == nil {
+					if m := pubspecNameRe.FindSubmatch(data); len(m) == 2 && string(m[1]) == pkgName {
+						if target := resolveRelativeImport(cwd, dir, "lib/"+sub, []string{".dart"}); target != "" {
+							return target
+						}
+					}
+				}
+				break
+			}
+			if dir == filepath.Dir(dir) {
+				break
+			}
+			if rel, err := filepath.Rel(cwd, dir); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				break
+			}
+		}
+		return ""
+	}
+	return resolveRelativeImport(cwd, fileDir, spec, []string{".dart"})
+}
+
+// findCSharpReverseDependents finds .cs files that call a uniquely named
+// method declared in relChanged, construct a uniquely named type with `new`,
+// or name it in a base list.
+func findCSharpReverseDependents(cwd, relChanged string, allFiles []string) []string {
+	changedAbs := filepath.Join(cwd, filepath.FromSlash(relChanged))
+	changedData, err := os.ReadFile(changedAbs)
+	if err != nil {
+		return nil
+	}
+	changedNames := map[string]bool{}
+	for _, m := range csTypeRe.FindAllStringSubmatch(string(changedData), -1) {
+		changedNames[m[1]] = true
+	}
+	for _, m := range csMethodRe.FindAllStringSubmatch(string(changedData), -1) {
+		changedNames[m[1]] = true
+	}
+	if len(changedNames) == 0 {
+		return nil
+	}
+	counts := make(map[string]int, len(changedNames))
+	for _, rel := range allFiles {
+		if DetectLanguage(rel) != "csharp" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(cwd, filepath.FromSlash(rel)))
+		if err != nil {
+			continue
+		}
+		seen := map[string]bool{}
+		for _, m := range csTypeRe.FindAllStringSubmatch(string(data), -1) {
+			seen[m[1]] = true
+		}
+		for _, m := range csMethodRe.FindAllStringSubmatch(string(data), -1) {
+			seen[m[1]] = true
+		}
+		for name := range seen {
+			counts[name]++
+		}
+	}
+	var unique []string
+	for name := range changedNames {
+		if counts[name] == 1 {
+			unique = append(unique, name)
+		}
+	}
+	if len(unique) == 0 {
+		return nil
+	}
+	sort.Strings(unique)
+	refRe := make(map[string]*regexp.Regexp, len(unique)*3)
+	for _, name := range unique {
+		q := regexp.QuoteMeta(name)
+		refRe[name+"|call"] = regexp.MustCompile(`\b` + q + `\s*\(`)
+		refRe[name+"|new"] = regexp.MustCompile(`\bnew\s+` + q + `\s*\(`)
+		refRe[name+"|base"] = regexp.MustCompile(`(?m)(?:class|interface|record|struct)\s+[A-Za-z_][A-Za-z0-9_<>]*\s*:\s*[^{\n]*\b` + q + `\b`)
+	}
+	var out []string
+	for _, rel := range allFiles {
+		if rel == relChanged || DetectLanguage(rel) != "csharp" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(cwd, filepath.FromSlash(rel)))
+		if err != nil {
+			continue
+		}
+		text := string(data)
+		if len(refRe) > 0 {
+			for _, name := range unique {
+				if refRe[name+"|call"].MatchString(text) || refRe[name+"|new"].MatchString(text) || refRe[name+"|base"].MatchString(text) {
+					out = append(out, rel)
+					break
+				}
+			}
+		}
+	}
+	return out
 }
 
 func listWorkspaceSourceFiles(cfg LensConfig, cwd string, limit int) []string {
@@ -340,6 +615,9 @@ func listWorkspaceSourceFiles(cfg LensConfig, cwd string, limit int) []string {
 			return nil
 		}
 		if DetectLanguage(path) == "other" {
+			return nil
+		}
+		if IsGeneratedFile(cwd, rel) {
 			return nil
 		}
 		out = append(out, rel)

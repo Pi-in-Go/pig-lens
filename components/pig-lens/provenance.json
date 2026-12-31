@@ -9,9 +9,9 @@
     {
       "name": "apmantza/pi-lens",
       "repo": "https://github.com/apmantza/pi-lens",
-      "commit": "2d0c9d55cf15ae25f084d5432eacfe6e14178248",
+      "commit": "b6dba1653ddb5c40c184fb0f48e10565538fc4f7",
       "license": "MIT",
-      "notes": "Pure-Go port of pi-lens: .pi-lens.json & ~/.pi-lens/config.json read-only drop-in, read-before-edit guard, post-write pipeline (secrets scan, language linters, pure-Go complexity/fan-out checks), impact cascade, inline blocker lifecycle, tools, and /lens-* slash commands."
+      "notes": "Pure-Go port of pi-lens v4.9.1 (b6dba1653d) for PiG 1.0.0: .pi-lens.json & ~/.pi-lens/config.json read-only drop-in (with UTF-8 BOM stripping, widget.hideWhenClean/autoClearTurns, contextInjection.show, scanner toggles, whole-number PI_LENS_* env parsing), read-before-edit guard, post-write pipeline (secrets scan with identifier-name filtering, language linters with runner outcome coverage, pure-Go complexity/fan-out checks, generated-file/.gitattributes linguist-generated and lockfile detection), impact cascade (TS index.ts re-export chains, Dart, Vue, C# importers), inline blocker lifecycle with once-per-finding reporting and commit-gate coverage, tools, and /lens-* slash commands (excluding Node/LSP/MCP server infrastructure)."
     }
   ]
 }

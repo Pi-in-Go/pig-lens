@@ -10,12 +10,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 const (
 	issuesStatusKey = "pi-lens-issues"
 	lensOutputType  = "lens-output"
+	lensFindingType = "lens-finding"
 )
 
 type perfStats struct {
@@ -34,6 +35,7 @@ type lensRuntime struct {
 	perf          perfStats
 	enabled       bool
 	ctxInj        bool
+	showFindings  bool
 	widgetOn      bool
 	trustWarnSent bool
 }
@@ -41,16 +43,17 @@ type lensRuntime struct {
 func newLensRuntime() *lensRuntime {
 	cfg := DefaultConfig()
 	return &lensRuntime{
-		cfg:      cfg,
-		guard:    NewReadGuard(),
-		blockers: NewBlockerStore(),
-		enabled:  cfg.Enabled,
-		ctxInj:   cfg.ContextInjectionEnabled(),
-		widgetOn: cfg.WidgetVisible(),
+		cfg:          cfg,
+		guard:        NewReadGuard(),
+		blockers:     NewBlockerStore(),
+		enabled:      cfg.Enabled,
+		ctxInj:       cfg.ContextInjectionEnabled(),
+		showFindings: cfg.ContextInjectionShow(),
+		widgetOn:     cfg.WidgetVisible(),
 	}
 }
 
-// Extension constructs the pig-lens PiG v0.9.0 extension.
+// Extension constructs the pig-lens PiG v1.0.0 extension.
 func Extension() *sdk.Extension {
 	ext := sdk.New("pig-lens")
 	rt := newLensRuntime()
@@ -68,6 +71,7 @@ func (rt *lensRuntime) configAndCwd(ctx sdk.Context) (LensConfig, string) {
 	cwd := rt.cwd
 	cfg.Enabled = rt.enabled
 	cfg.ContextInjection.Enabled = new(rt.ctxInj)
+	cfg.ContextInjection.Show = new(rt.showFindings)
 	cfg.Widget.Visible = new(rt.widgetOn)
 	rt.mu.RUnlock()
 	if cwd == "" {
@@ -76,16 +80,24 @@ func (rt *lensRuntime) configAndCwd(ctx sdk.Context) (LensConfig, string) {
 	return cfg, cwd
 }
 
+func desiredIssuesStatus(enabled, widgetOn, hideWhenClean bool, errs, warns int, issuesText string) string {
+	if !enabled || !widgetOn {
+		return ""
+	}
+	if hideWhenClean && errs == 0 && warns == 0 {
+		return ""
+	}
+	return issuesText
+}
+
 func (rt *lensRuntime) publishIssuesStatus(ctx sdk.Context) {
 	rt.mu.RLock()
 	enabled := rt.enabled
 	widgetOn := rt.widgetOn
+	hideWhenClean := rt.cfg.WidgetHideWhenClean()
 	rt.mu.RUnlock()
-	if !enabled || !widgetOn {
-		ctx.SetStatus(issuesStatusKey, "")
-		return
-	}
-	ctx.SetStatus(issuesStatusKey, rt.blockers.IssuesStatusText())
+	errs, warns := rt.blockers.Counts()
+	ctx.SetStatus(issuesStatusKey, desiredIssuesStatus(enabled, widgetOn, hideWhenClean, errs, warns, rt.blockers.IssuesStatusText()))
 }
 
 func (rt *lensRuntime) recordPerf(d time.Duration, runners []string) {
@@ -134,6 +146,7 @@ func (rt *lensRuntime) registerLifecycle(ext *sdk.Extension) {
 		rt.cwd = cwd
 		rt.enabled = cfg.Enabled
 		rt.ctxInj = cfg.ContextInjectionEnabled()
+		rt.showFindings = cfg.ContextInjectionShow()
 		rt.widgetOn = cfg.WidgetVisible()
 		rt.trustWarnSent = false
 		rt.mu.Unlock()
@@ -149,7 +162,10 @@ func (rt *lensRuntime) registerLifecycle(ext *sdk.Extension) {
 	})
 
 	ext.OnEvent(sdk.EventTurnStart, func(_ sdk.Context, _ map[string]any) (any, error) {
-		rt.blockers.AdvanceTurn()
+		rt.mu.RLock()
+		autoClear := rt.cfg.Widget.AutoClearTurns
+		rt.mu.RUnlock()
+		rt.blockers.AdvanceTurnWithAutoClear(autoClear)
 		return nil, nil
 	})
 
@@ -159,7 +175,10 @@ func (rt *lensRuntime) registerLifecycle(ext *sdk.Extension) {
 		if !cfg.Enabled {
 			return nil, nil
 		}
-		toolName := extractToolName(data)
+		toolName := normalizeToolName(extractToolName(data))
+		if IsReadOnlyToolName(toolName) || !IsEditToolName(toolName) {
+			return nil, nil
+		}
 		if toolName != "edit" {
 			return nil, nil
 		}
@@ -192,26 +211,30 @@ func (rt *lensRuntime) registerLifecycle(ext *sdk.Extension) {
 			return nil, nil
 		}
 
-		toolName := extractToolName(data)
+		toolName := normalizeToolName(extractToolName(data))
 		input := extractToolInput(data)
 		rawPath := extractPathFromInput(input)
 
-		// Track read evidence for read / read_symbol / read_enclosing.
-		if toolName == "read" || toolName == "read_symbol" || toolName == "read_enclosing" {
-			if rawPath != "" {
-				startLine := intParam(input, "offset", 0)
-				limit := intParam(input, "limit", 0)
-				endLine := 0
-				if startLine > 0 && limit > 0 {
-					endLine = startLine + limit - 1
+		// Pi's own read-only tools never edit files. Only read/read_symbol/
+		// read_enclosing credit read evidence; grep/find/ls/todo are ignored
+		// so they can never be mistaken for editing tools.
+		if IsReadOnlyToolName(toolName) {
+			if toolName == "read" || toolName == "read_symbol" || toolName == "read_enclosing" {
+				if rawPath != "" {
+					startLine := intParam(input, "offset", 0)
+					limit := intParam(input, "limit", 0)
+					endLine := 0
+					if startLine > 0 && limit > 0 {
+						endLine = startLine + limit - 1
+					}
+					_ = rt.guard.RecordRead(cwd, rawPath, toolName, startLine, endLine)
 				}
-				_ = rt.guard.RecordRead(cwd, rawPath, toolName, startLine, endLine)
 			}
 			return nil, nil
 		}
 
 		// Run real-time post-write pipeline after write / edit.
-		if toolName != "write" && toolName != "edit" {
+		if !IsEditToolName(toolName) {
 			return nil, nil
 		}
 		if rawPath == "" {
@@ -228,7 +251,8 @@ func (rt *lensRuntime) registerLifecycle(ext *sdk.Extension) {
 			rt.warnUntrustedSkippedOnce(ctx, pipe.SkippedRunners)
 		}
 		filtered := rt.blockers.FilterDiagnostics(cfg, pipe.Diagnostics)
-		rt.blockers.ApplyCheckResult(pipe.File, token, pipe.FileSHA256, pipe.Runners, filtered)
+		gaps := pipe.UncheckedGaps()
+		rt.blockers.ApplyCheckResult(pipe.File, token, pipe.FileSHA256, pipe.Runners, filtered, gaps...)
 
 		var blocking []Diagnostic
 		for _, d := range filtered {
@@ -240,21 +264,25 @@ func (rt *lensRuntime) registerLifecycle(ext *sdk.Extension) {
 
 		var extra strings.Builder
 		if len(blocking) > 0 {
-			extra.WriteString(FormatBlockingBanner(blocking))
+			extra.WriteString(rt.blockers.FormatBlockingReport(pipe.File, blocking))
+		} else if len(gaps) > 0 {
+			fmt.Fprintf(&extra, "\npi-lens: %s was not fully checked (%s); commit gate stays closed until a linter answers.", pipe.File, formatRunnerGaps(gaps))
 		}
+		extra.WriteString(rt.blockers.FormatNewWarnings(pipe.File, filtered))
 
 		// Run impact cascade if the write itself did not early-exit on secrets.
-		if !pipe.EarlyExit {
+		if !pipe.EarlyExit && !pipe.Generated {
 			cascade := RunImpactCascade(context.Background(), cfg, cwd, rawPath)
 			if len(cascade.Findings) > 0 {
-				extra.WriteString(FormatCascadeFindings(cascade))
+				extra.WriteString(rt.blockers.FormatCascadeReport(cascade))
 			}
 		}
 
 		rt.publishIssuesStatus(ctx)
 
 		if extra.Len() > 0 {
-			appendToolResultText(data, extra.String())
+			content := appendToolResultText(data, extra.String())
+			return map[string]any{"content": content}, nil
 		}
 		return nil, nil
 	})
@@ -294,12 +322,33 @@ func (rt *lensRuntime) registerLifecycle(ext *sdk.Extension) {
 			filtered = append(filtered, item)
 		}
 
+		// Findings stay in the conversation until compaction. When none of our
+		// finding entries are present anymore, forget the told markers so the
+		// next injection repeats full text exactly once after compaction.
+		hasFinding := false
+		for _, item := range filtered {
+			if m, ok := item.(map[string]any); ok {
+				if ct, _ := m["customType"].(string); ct == lensFindingType {
+					hasFinding = true
+					break
+				}
+			}
+		}
+		if !hasFinding {
+			rt.blockers.ForgetTold()
+		}
+
 		if cfg.Enabled && cfg.ContextInjectionEnabled() {
 			if findings := rt.blockers.DrainContextFindings(); len(findings) > 0 {
 				injected := strings.Join(findings, "\n\n")
+				rt.mu.RLock()
+				show := rt.showFindings
+				rt.mu.RUnlock()
 				filtered = append(filtered, map[string]any{
-					"role":    "user",
-					"content": "[pi-lens]\n" + injected,
+					"role":       "user",
+					"content":    "[pi-lens]\n" + injected,
+					"customType": lensFindingType,
+					"display":    show,
 				})
 				changed = true
 			}
@@ -338,6 +387,27 @@ func (rt *lensRuntime) registerCommands(ext *sdk.Extension) {
 		return sendLensOutput(ctx, fmt.Sprintf("pi-lens context injection %s.", state))
 	})
 
+	ext.Command("lens-context-show-toggle", "Show or hide, for the current session, the findings pi-lens gives the agent", func(ctx sdk.Context, _ string) error {
+		rt.mu.Lock()
+		rt.showFindings = !rt.showFindings
+		show := rt.showFindings
+		enabled := rt.enabled && rt.ctxInj
+		rt.mu.Unlock()
+		var msg string
+		if !enabled {
+			state := "hidden"
+			if show {
+				state = "shown"
+			}
+			msg = fmt.Sprintf("pi-lens context injection is off, so no new findings will appear. The setting is kept for when it is on: findings %s.", state)
+		} else if show {
+			msg = "New findings for the agent will be shown in the conversation; earlier ones stay as they are."
+		} else {
+			msg = "New findings for the agent will be hidden from the conversation; the agent still gets them."
+		}
+		return sendLensOutput(ctx, msg)
+	})
+
 	ext.Command("lens-widget-toggle", "Show or hide the pi-lens issues status indicator", func(ctx sdk.Context, _ string) error {
 		rt.mu.Lock()
 		rt.widgetOn = !rt.widgetOn
@@ -362,12 +432,14 @@ func (rt *lensRuntime) registerCommands(ext *sdk.Extension) {
 		tracked, blocks, warns := rt.guard.Stats()
 		activeFiles, totalSeen, totalCleared, dispositions := rt.blockers.Stats()
 		errs, diagWarns := rt.blockers.Counts()
+		gateOK, gateReasons := rt.blockers.CommitGateAllows()
 		lines := []string{
 			"pi-lens Health Report:",
-			fmt.Sprintf("  Enabled: %v | Context Injection: %v | Widget: %v", cfg.Enabled, cfg.ContextInjectionEnabled(), cfg.WidgetVisible()),
+			fmt.Sprintf("  Enabled: %v | Context Injection: %v | Findings Shown: %v | Widget: %v", cfg.Enabled, cfg.ContextInjectionEnabled(), cfg.ContextInjectionShow(), cfg.WidgetVisible()),
 			fmt.Sprintf("  Read-Guard: tracked=%d, blocked=%d, warnings=%d", tracked, blocks, warns),
 			fmt.Sprintf("  Blockers: activeFiles=%d, totalSeen=%d, cleared=%d, dispositions=%d", activeFiles, totalSeen, totalCleared, dispositions),
 			fmt.Sprintf("  Diagnostics: errors=%d, warnings=%d (status: %s)", errs, diagWarns, rt.blockers.IssuesStatusText()),
+			fmt.Sprintf("  Commit Gate: allowed=%v%s", gateOK, formatGateReasons(gateReasons)),
 		}
 		if cfg.GlobalConfigPath != "" {
 			lines = append(lines, "  Global Config: "+cfg.GlobalConfigPath)
@@ -430,6 +502,33 @@ func (rt *lensRuntime) registerCommands(ext *sdk.Extension) {
 	})
 }
 
+func formatRunnerGaps(gaps []RunnerGap) string {
+	parts := make([]string, 0, len(gaps))
+	seen := make(map[string]bool, len(gaps))
+	for _, g := range gaps {
+		item := g.Name
+		if g.Status != "" {
+			item += " " + g.Status
+		}
+		if g.Reason != "" {
+			item += ": " + g.Reason
+		}
+		if seen[item] {
+			continue
+		}
+		seen[item] = true
+		parts = append(parts, item)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatGateReasons(reasons []string) string {
+	if len(reasons) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(reasons, "; ") + ")"
+}
+
 func sendLensOutput(ctx sdk.Context, text string) error {
 	if ctx.HasUI() && !strings.Contains(text, "\n") {
 		ctx.Notify(text, "info")
@@ -439,23 +538,29 @@ func sendLensOutput(ctx sdk.Context, text string) error {
 	return nil
 }
 
-func appendToolResultText(data map[string]any, suffix string) {
-	if suffix == "" || data == nil {
-		return
+func appendToolResultText(data map[string]any, suffix string) []any {
+	if suffix == "" {
+		return nil
 	}
-	switch cur := data["content"].(type) {
-	case string:
-		data["content"] = cur + suffix
-	case []any:
-		out := append([]any(nil), cur...)
-		out = append(out, map[string]any{
-			"type": "text",
-			"text": suffix,
-		})
+	var out []any
+	if data != nil {
+		switch cur := data["content"].(type) {
+		case string:
+			if cur != "" {
+				out = append(out, map[string]any{"type": "text", "text": cur})
+			}
+		case []any:
+			out = append(out, cur...)
+		}
+	}
+	out = append(out, map[string]any{
+		"type": "text",
+		"text": suffix,
+	})
+	if data != nil {
 		data["content"] = out
-	default:
-		data["content"] = suffix
 	}
+	return out
 }
 
 func extractToolName(data map[string]any) string {

@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"strings"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
 	ternfe "github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend"
-	"github.com/stencil-hq/tern-sdk/go/tern"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
+	"github.com/stencil-hq/tern/sdk/go/tern"
 )
 
 const (

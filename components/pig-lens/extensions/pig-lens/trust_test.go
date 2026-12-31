@@ -12,17 +12,25 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
+)
+
+type testTrustState string
+
+const (
+	testTrustStateTrusted   testTrustState = "trusted"
+	testTrustStateRefused   testTrustState = "refused"
+	testTrustStateUndecided testTrustState = "undecided"
 )
 
 // fakeHost drives Extension() over an in-memory net.Pipe() using the SDK wire protocol.
-// It answers projectTrustState with trustState, or returns an unknown-method error when
-// oldHost is true (simulating a host that predates ProjectTrustState).
+// It answers isProjectTrusted (and projectTrustState) according to trustState, or
+// returns an unknown-method error when oldHost is true.
 type fakeHost struct {
 	t          *testing.T
 	nc         net.Conn
 	done       chan error
-	trustState sdk.ProjectTrustState
+	trustState testTrustState
 	oldHost    bool
 	hasUI      bool
 	cwd        string
@@ -32,7 +40,7 @@ type fakeHost struct {
 	nextID     int
 }
 
-func startFakeHost(t *testing.T, ext *sdk.Extension, cwd string, trustState sdk.ProjectTrustState, oldHost, hasUI bool) *fakeHost {
+func startFakeHost(t *testing.T, ext *sdk.Extension, cwd string, trustState testTrustState, oldHost, hasUI bool) *fakeHost {
 	t.Helper()
 	server, client := net.Pipe()
 	done := make(chan error, 1)
@@ -159,6 +167,24 @@ func (h *fakeHost) sendRequest(req map[string]any) map[string]any {
 			call, _ := env["call"].(map[string]any)
 			method, _ := call["method"].(string)
 			switch method {
+			case "isProjectTrusted":
+				if h.oldHost {
+					h.writeFrame(map[string]any{
+						"type": "call_result",
+						"id":   callID,
+						"call_result": map[string]any{
+							"error": map[string]any{"code": "unknown_method", "message": "unknown host method: isProjectTrusted"},
+						},
+					})
+				} else {
+					h.writeFrame(map[string]any{
+						"type": "call_result",
+						"id":   callID,
+						"call_result": map[string]any{
+							"result": map[string]any{"trusted": h.trustState == testTrustStateTrusted},
+						},
+					})
+				}
 			case "projectTrustState":
 				if h.oldHost {
 					h.writeFrame(map[string]any{
@@ -297,13 +323,13 @@ func TestProjectTrustConfigGating(t *testing.T) {
 
 	untrustedCases := []struct {
 		name    string
-		state   sdk.ProjectTrustState
+		state   testTrustState
 		oldHost bool
 		hasUI   bool
 	}{
-		{name: "undecided with UI", state: sdk.ProjectTrustStateUndecided, hasUI: true},
-		{name: "undecided without UI", state: sdk.ProjectTrustStateUndecided, hasUI: false},
-		{name: "refused with UI", state: sdk.ProjectTrustStateRefused, hasUI: true},
+		{name: "undecided with UI", state: testTrustStateUndecided, hasUI: true},
+		{name: "undecided without UI", state: testTrustStateUndecided, hasUI: false},
+		{name: "refused with UI", state: testTrustStateRefused, hasUI: true},
 		{name: "old host without projectTrustState", oldHost: true, hasUI: true},
 	}
 
@@ -357,7 +383,7 @@ func TestProjectTrustConfigGating(t *testing.T) {
 		t.Setenv("PI_LENS_CONFIG_PATH", filepath.Join(t.TempDir(), "nonexistent.json"))
 
 		repo, _, _ := setupRepo(t)
-		h := startFakeHost(t, Extension(), repo, sdk.ProjectTrustStateTrusted, false, true)
+		h := startFakeHost(t, Extension(), repo, testTrustStateTrusted, false, true)
 		defer h.close()
 
 		h.emitEvent(sdk.EventSessionStart, map[string]any{})
@@ -415,11 +441,11 @@ func TestExecutingLintersNotInvokedUntrusted(t *testing.T) {
 
 	for _, tc := range []struct {
 		name    string
-		state   sdk.ProjectTrustState
+		state   testTrustState
 		oldHost bool
 	}{
-		{name: "undecided", state: sdk.ProjectTrustStateUndecided},
-		{name: "refused", state: sdk.ProjectTrustStateRefused},
+		{name: "undecided", state: testTrustStateUndecided},
+		{name: "refused", state: testTrustStateRefused},
 		{name: "old_host", oldHost: true},
 	} {
 		t.Run(tc.name+" skips executing linters and warns once", func(t *testing.T) {
@@ -454,7 +480,7 @@ func TestExecutingLintersNotInvokedUntrusted(t *testing.T) {
 	t.Run("trusted invokes linters", func(t *testing.T) {
 		t.Setenv("PI_LENS_CONFIG_PATH", filepath.Join(t.TempDir(), "nonexistent.json"))
 
-		h := startFakeHost(t, Extension(), repo, sdk.ProjectTrustStateTrusted, false, true)
+		h := startFakeHost(t, Extension(), repo, testTrustStateTrusted, false, true)
 		defer h.close()
 
 		h.emitEvent(sdk.EventSessionStart, map[string]any{})

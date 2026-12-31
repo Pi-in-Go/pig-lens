@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  PIG_COMMIT: 'e7186534c817a2fde1c085338335a1b5064af8c0' # PiG feat/piglet-lock
+  PIG_COMMIT: '0bb694b81fec37c898384b1b33948f79711cb67d' # PiG main (pre-1.0.0)
 
 jobs:
   check:
@@ -28,14 +28,14 @@ jobs:
       - name: Check out PiG source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: MichaelKinsy/PiG
+          repository: Pi-in-Go/PiG
           ref: ${{ env.PIG_COMMIT }}
           path: .pig-src
           persist-credentials: false
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version-file: .pig-src/go.mod
+          go-version-file: .pig-src/.go-version
           cache-dependency-path: '**/go.sum'
 
       - name: Check gofmt
@@ -55,10 +55,10 @@ jobs:
           cat > "$GOWORK_FILE" <<EOF
           go 1.26.0
           use (
-          	$GITHUB_WORKSPACE/.pig-src/extensions/sdk
-          	$GITHUB_WORKSPACE/components/pig-lens/extensions/pig-lens
-          	$GITHUB_WORKSPACE/piglets/pig-lens/frontend
+            $GITHUB_WORKSPACE/components/pig-lens/extensions/pig-lens
+            $GITHUB_WORKSPACE/piglets/pig-lens/frontend
           )
+          replace github.com/Pi-in-Go/PiG/extensions/sdk => $GITHUB_WORKSPACE/.pig-src/extensions/sdk
           EOF
           export GOWORK="$GOWORK_FILE"
 
