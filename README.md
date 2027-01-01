@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Pi-in-Go/pig-lens/main/assets/card.webp" alt="pig-lens — PiG Piglet" width="100%">
+</p>
+
 <h1 align="center">pig-lens</h1>
 
 <p align="center">
